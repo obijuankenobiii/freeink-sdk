@@ -147,6 +147,7 @@ void boardInit(uint32_t rowWidth) {
 
   // Normally already done by BoardConfig::holdPowerRails() early in setup().
   expanderOk = ensureBooted(2000);
+  Serial.printf("[%lu] [METALIO][DISPLAY] board init tca=%d tps=%d\n", millis(), expanderOk ? 1 : 0, tpsOk ? 1 : 0);
   if (!expanderOk) ESP_LOGE(TAG, "TCA9555 not found at 0x%02X; panel power unavailable", EXPANDER_ADDR);
 
   driveLow(PIN_XOE);
@@ -168,6 +169,9 @@ void boardPowerOff(epd_ctrl_state_t* state) {
   state->ep_mode = false;
   boardSetCtrl(state, &mask);
   esp_rom_delay_us(12);  // E0470A14-AF 6.1: XOE low at least 12 us before the rails drop
+  // Disconnect XSTL from LCD_CAM before removing the rails. Otherwise the
+  // raw panel can keep seeing a drifting start-pulse level while asleep.
+  epd_lcd_start_pulse_hold_low();
   tpsVcomCtrl = false;
   tpsPwrup = false;
   boardSetCtrl(state, &mask);
@@ -180,6 +184,7 @@ void boardPowerOff(epd_ctrl_state_t* state) {
 bool powerOnOnce(epd_ctrl_state_t* state) {
   const epd_ctrl_state_t mask = {.ep_output_enable = true, .ep_mode = true, .ep_stv = true};
   gpio_set_level(PIN_BORDER, 0);
+  epd_lcd_start_pulse_restore();
   state->ep_output_enable = false;
   state->ep_stv = true;
   state->ep_mode = false;
@@ -234,7 +239,10 @@ bool powerOnOnce(epd_ctrl_state_t* state) {
 void boardPowerOn(epd_ctrl_state_t* state) {
   tpsOk = false;
   if (!expanderOk) expanderOk = ensureBooted();  // it may have answered since boot
-  if (!expanderOk) return;
+  if (!expanderOk) {
+    Serial.printf("[%lu] [METALIO][DISPLAY] panel power skipped: tca unavailable\n", millis());
+    return;
+  }
   // One attempt plus three full power-cycle retries, as in the vendor firmware.
   for (int attempt = 0; attempt <= 3; ++attempt) {
     if (powerOnOnce(state)) {
@@ -245,6 +253,7 @@ void boardPowerOn(epd_ctrl_state_t* state) {
     delay(100);
   }
   ESP_LOGE(TAG, "panel power-on failed after retries");
+  Serial.printf("[%lu] [METALIO][DISPLAY] panel power failed: tps unavailable\n", millis());
 }
 
 void boardDeinit() {
@@ -256,6 +265,22 @@ void boardDeinit() {
   tpsWakeup = false;
   writeTpsLines();
   tpsOk = false;
+}
+
+void holdPanelBusForSleepImpl() {
+  // Match the vendor Plus standby sequence: release the LCD peripheral first,
+  // then drive every panel bus/control line low and latch it there. This is
+  // deliberately separate from boardPowerOff(): power-on retries still need
+  // the live LCD bus, while the sleep path never draws again before reboot.
+  for (gpio_num_t pin : BUS_PINS) gpio_hold_dis(pin);
+  epd_lcd_deinit();
+  for (gpio_num_t pin : BUS_PINS) {
+    gpio_reset_pin(pin);
+    gpio_set_direction(pin, GPIO_MODE_OUTPUT);
+    gpio_set_pull_mode(pin, GPIO_FLOATING);
+    gpio_set_level(pin, 0);
+    gpio_hold_en(pin);
+  }
 }
 
 void boardMeasureVcom(epd_ctrl_state_t* state) { (void)state; }
@@ -283,6 +308,8 @@ const EpdBoardDefinition BOARD = {
 const EpdBoardDefinition& epdBoard() { return BOARD; }
 
 bool panelPowerGood() { return tpsOk; }
+
+void holdPanelBusForSleep() { holdPanelBusForSleepImpl(); }
 
 }  // namespace metalioplus
 }  // namespace freeink

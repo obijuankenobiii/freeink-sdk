@@ -69,6 +69,12 @@ class PanelDriver {
   // front. Must agree with what displayStart() actually returns.
   virtual bool supportsAsyncDisplay() const { return false; }
 
+  // True while a deferred displayStart() refresh is still owned by the
+  // driver. This is separate from EpdBus::isBusy(): external-bus drivers
+  // (such as the raw EPDiy Metalio panel) do not use EpdBus for their panel
+  // scan, so the bus cannot report their waveform state.
+  virtual bool asyncDisplayBusy() const { return false; }
+
   // Two-call refresh split (CrossPoint EInkDisplay::triggerDisplay/completeDisplay).
   // For the shadowed async path the facade passes its own baseline copy as
   // `prev`, so the live fb may be redrawn immediately; otherwise `fb` must
@@ -118,6 +124,14 @@ class PanelDriver {
   virtual bool canUpdateGrayscaleWindow() const { return false; }
   virtual bool displayGrayscaleWindow(EpdBus&, const uint8_t*, uint16_t, uint16_t, uint16_t, uint16_t) { return false; }
 
+  // Display the staged two-plane grayscale image only in a rectangle.  This
+  // is separate from displayGrayscaleWindow(): the latter replaces a region
+  // with the ordinary framebuffer while retaining an absolute gray image;
+  // this method consumes the LSB/MSB planes staged by displayGrayBuffer().
+  virtual bool canUpdateGrayBufferWindow() const { return false; }
+  virtual bool displayGrayBufferWindow(EpdBus&, const uint8_t*, bool, const unsigned char*, bool, uint16_t,
+                                       uint16_t, uint16_t, uint16_t) { return false; }
+
   // Paint a B/W rectangle over the last absolute gray image, or restore it (fb == nullptr).
   // Returns false without painting when no retained image is available. May repaint the full panel.
   virtual bool displayRetainedGrayscaleOverlay(EpdBus& bus, const uint8_t* fb, uint16_t x, uint16_t y,
@@ -135,6 +149,21 @@ class PanelDriver {
     (void)levels;
     (void)turnOff;
     (void)fast;
+    return false;
+  }
+  // Native 4bpp image update restricted to a panel-native rectangle. The
+  // levels buffer is still a complete panel-sized native image; only the
+  // requested rectangle is copied and driven.
+  virtual bool displayGray16ImageWindow(EpdBus& bus, const uint8_t* levels, bool turnOff, bool fast,
+                                        uint16_t x, uint16_t y, uint16_t w, uint16_t h) {
+    (void)bus;
+    (void)levels;
+    (void)turnOff;
+    (void)fast;
+    (void)x;
+    (void)y;
+    (void)w;
+    (void)h;
     return false;
   }
 

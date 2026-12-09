@@ -11,6 +11,21 @@
 namespace freeink { namespace metalio {
 constexpr uint32_t AUDIO_RATE = 16000;
 
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+constexpr int AUDIO_UART = 1;
+constexpr int AUDIO_UART_RX = 38;
+constexpr int AUDIO_UART_TX = 39;
+constexpr int AUDIO_DIN = 45;
+#else
+constexpr int AUDIO_UART = 2;
+constexpr int AUDIO_UART_RX = 47;
+constexpr int AUDIO_UART_TX = 48;
+constexpr int AUDIO_DIN = 17;
+#endif
+
+inline bool boardAudioReady();
+inline bool boardSetAmplifier(bool enabled);
+
 struct AudioBus {
   i2s_chan_handle_t tx = nullptr;
   i2s_chan_handle_t rx = nullptr;
@@ -18,7 +33,7 @@ struct AudioBus {
   const void* microphone = nullptr;
   bool txEnabled = false;
   bool rxEnabled = false;
-  HardwareSerial uart{2};
+  HardwareSerial uart{AUDIO_UART};
 };
 
 inline AudioBus& audioBus() {
@@ -42,9 +57,9 @@ inline bool acquireAudio(const void* owner, bool input) {
   const void*& slot = input ? b.microphone : b.speaker;
   if (slot) return slot == owner;
   if (!b.tx) {
-    if (!ensureBooted() || !setAmplifier(false)) return false;
-    // Vendor InitializeBTAudio/BtDefaultModeTask: UART2, mode 1 supplies clocks.
-    b.uart.begin(115200, SERIAL_8N1, 47, 48);
+    if (!boardAudioReady() || !boardSetAmplifier(false)) return false;
+    // The documented local-speaker mode supplies the shared I2S clocks.
+    b.uart.begin(115200, SERIAL_8N1, AUDIO_UART_RX, AUDIO_UART_TX);
     if (b.uart.print("AT+RX=2\r\n") != 9) { b.uart.end(); return false; }
     b.uart.flush();
     delay(700);
@@ -53,18 +68,53 @@ inline bool acquireAudio(const void* owner, bool input) {
 
     i2s_chan_config_t chan = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_0, I2S_ROLE_SLAVE);
     chan.auto_clear = true;
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+    // The Plus audio module is the I2S clock source. Keep the paired RX
+    // channel alive even for speaker-only playback so TX receives clocks.
+    chan.dma_desc_num = 4;
+    chan.dma_frame_num = 240;
+    chan.auto_clear_after_cb = true;
+    chan.auto_clear_before_cb = false;
+    chan.allow_pd = false;
+    chan.intr_priority = 0;
+    chan.tx_destination = I2S_DESTINATION_DMA;
+    chan.rx_destination = I2S_DESTINATION_DMA;
+#endif
     if (i2s_new_channel(&chan, &b.tx, &b.rx) != ESP_OK) {
       destroyAudioBus();
       return false;
     }
     i2s_std_config_t cfg = {};
     cfg.clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(AUDIO_RATE);
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+    cfg.clk_cfg.clk_src = I2S_CLK_SRC_DEFAULT;
+#if SOC_I2S_HW_VERSION_2
+    cfg.clk_cfg.ext_clk_freq_hz = 0;
+#endif
     cfg.slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_32BIT, I2S_SLOT_MODE_STEREO);
+    cfg.clk_cfg.mclk_multiple = I2S_MCLK_MULTIPLE_256;
+    cfg.slot_cfg.data_bit_width = I2S_DATA_BIT_WIDTH_32BIT;
+    cfg.slot_cfg.slot_bit_width = I2S_SLOT_BIT_WIDTH_AUTO;
+    cfg.slot_cfg.slot_mode = I2S_SLOT_MODE_STEREO;
+    cfg.slot_cfg.slot_mask = I2S_STD_SLOT_BOTH;
+    cfg.slot_cfg.ws_width = I2S_DATA_BIT_WIDTH_32BIT;
+    cfg.slot_cfg.ws_pol = false;
+    cfg.slot_cfg.bit_shift = true;
+#if SOC_I2S_HW_VERSION_2
+    // Match CloudZao's Plus driver: the 16-bit PCM value is left-aligned
+    // inside each 32-bit Philips slot.
+    cfg.slot_cfg.left_align = true;
+    cfg.slot_cfg.big_endian = false;
+    cfg.slot_cfg.bit_order_lsb = false;
+#endif
+#else
+    cfg.slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_32BIT, I2S_SLOT_MODE_STEREO);
+#endif
     cfg.gpio_cfg.mclk = I2S_GPIO_UNUSED;
     cfg.gpio_cfg.bclk = static_cast<gpio_num_t>(BoardConfig::ACTIVE.audio.bclk);
     cfg.gpio_cfg.ws = static_cast<gpio_num_t>(BoardConfig::ACTIVE.audio.lrclk);
     cfg.gpio_cfg.dout = static_cast<gpio_num_t>(BoardConfig::ACTIVE.audio.dout);
-    cfg.gpio_cfg.din = static_cast<gpio_num_t>(BoardConfig::ACTIVE.mic.data);
+    cfg.gpio_cfg.din = static_cast<gpio_num_t>(AUDIO_DIN);
     if (i2s_channel_init_std_mode(b.tx, &cfg) != ESP_OK ||
         i2s_channel_init_std_mode(b.rx, &cfg) != ESP_OK) {
       destroyAudioBus();
@@ -75,22 +125,59 @@ inline bool acquireAudio(const void* owner, bool input) {
   return true;
 }
 
+inline bool boardAudioReady() {
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+  return freeink::metalioplus::ensureBooted();
+#else
+  return freeink::metalio::ensureBooted();
+#endif
+}
+
+inline bool boardSetAmplifier(const bool enabled) {
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+  return freeink::metalioplus::setOutput(freeink::metalioplus::PIN_AMP_ENABLE, enabled);
+#else
+  return freeink::metalio::setAmplifier(enabled);
+#endif
+}
+
 inline bool startAudio(const void* owner, bool input) {
   auto& b = audioBus();
   if ((input ? b.microphone : b.speaker) != owner) return false;
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+  // TX and RX are a clocked pair on the Plus module. Enabling only TX leaves
+  // the speaker write waiting forever for a BCLK/WS edge.
+  if (!b.txEnabled && i2s_channel_enable(b.tx) != ESP_OK) return false;
+  if (!b.rxEnabled && i2s_channel_enable(b.rx) != ESP_OK) {
+    if (!b.txEnabled) i2s_channel_disable(b.tx);
+    return false;
+  }
+  b.txEnabled = true;
+  b.rxEnabled = true;
+  return true;
+#else
   bool& enabled = input ? b.rxEnabled : b.txEnabled;
   if (enabled) return true;
   if (i2s_channel_enable(input ? b.rx : b.tx) != ESP_OK) return false;
   enabled = true;
   return true;
+#endif
 }
 
 inline void stopAudio(const void* owner, bool input) {
   auto& b = audioBus();
   if ((input ? b.microphone : b.speaker) != owner) return;
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+  const bool otherOwner = input ? (b.speaker != nullptr) : (b.microphone != nullptr);
+  if (otherOwner) return;
+  if (b.txEnabled) i2s_channel_disable(b.tx);
+  if (b.rxEnabled) i2s_channel_disable(b.rx);
+  b.txEnabled = b.rxEnabled = false;
+#else
   bool& enabled = input ? b.rxEnabled : b.txEnabled;
   if (enabled) i2s_channel_disable(input ? b.rx : b.tx);
   enabled = false;
+#endif
 }
 
 inline void releaseAudio(const void* owner, bool input) {

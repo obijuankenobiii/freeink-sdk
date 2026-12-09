@@ -27,5 +27,10 @@ const EpdBoardDefinition& epdBoard();
 // True after the last epd_poweron() brought the TPS65185 rails up.
 bool panelPowerGood();
 
+// Stop LCD_CAM and park every raw EPD bus line low before light/deep sleep.
+// The Plus panel has no controller-side sleep command; leaving any LCD_CAM
+// line active while the TPS65185 rails are off lets the glass drift.
+void holdPanelBusForSleep();
+
 }  // namespace metalioplus
 }  // namespace freeink

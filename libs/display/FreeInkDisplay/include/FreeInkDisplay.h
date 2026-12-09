@@ -114,6 +114,8 @@ class FreeInkDisplay {
 #define FREEINK_HAS_GRAY16 1
   bool supportsGray16Image() const;
   bool displayGray16Image(const uint8_t* levels, bool turnOffScreen = true, bool fast = false);
+  bool displayGray16ImageWindow(const uint8_t* levels, uint16_t x, uint16_t y, uint16_t w, uint16_t h,
+                                bool turnOffScreen = true, bool fast = false);
   // Calibration hooks: three numbers per level (0 = white .. 15 = darkest),
   // 16 rows, whose meaning is the panel driver's. setGray16Levels(nullptr)
   // returns to the built-in levels; getGray16Levels() reads the ones in use,
@@ -306,6 +308,11 @@ class FreeInkDisplay {
   bool canUpdateGrayscaleWindow() const;
   bool displayGrayscaleWindow(uint16_t x, uint16_t y, uint16_t w, uint16_t h);
   void displayGrayBuffer(bool turnOffScreen = false, const unsigned char* lut = nullptr, bool factoryMode = false);
+  // True when the active driver can consume the staged gray planes in only a
+  // rectangle. The rest of the visible grayscale image remains untouched.
+  bool canUpdateGrayBufferWindow() const;
+  bool displayGrayBufferWindow(uint16_t x, uint16_t y, uint16_t w, uint16_t h, bool turnOffScreen = false,
+                               const unsigned char* lut = nullptr, bool factoryMode = false);
   void displayGrayCalibration(uint16_t customX, uint16_t customY, uint16_t customW, uint16_t customH);
 
   void refreshDisplay(RefreshMode mode = FAST_REFRESH, bool turnOffScreen = false);
@@ -366,6 +373,8 @@ class FreeInkDisplay {
   // hold the frame from two refreshes ago. Call this before patching a few regions
   // and re-displaying instead of fully re-rendering. No-op in single-buffer mode.
   void syncWriteBufferFromActive() const;
+  /** After a grayscale pass, make the current cleaned write frame the active baseline. */
+  void syncActiveFromWriteBuffer() const;
 
   // Release the framebuffer(s) — and the single-buffer async shadow — back to
   // the heap. After this call no display operations may be performed until
@@ -478,6 +487,9 @@ class FreeInkDisplay {
   GrayscaleMode _grayscaleMode = GrayscaleMode::Overlay;
   uint16_t _grayRows[2] = {0, 0};
   bool _grayPassFailed = false;
+  // Combined grayscale drivers stage the B/W page and commit it when the
+  // gray activation finishes, keeping dual facade buffers aligned.
+  bool _combinedGrayscaleBasePending = false;
   void cancelGrayscalePass();
   bool acceptGrayscaleRows(unsigned plane, const uint8_t* data, uint16_t y, uint16_t rows);
   bool _refreshPending = false;

@@ -29,6 +29,11 @@ class InputManager {
   // Mutually exclusive with beginAsync(). Stop before destroying this object or changing boards.
   bool beginBufferedTouch();
   void endBufferedTouch();
+  // Metalio Plus: discard the physical power gesture that woke the board.
+  // The power key is sampled by the buffered TCA worker while the display is
+  // still starting; replaying that boot gesture in the first UI loop can put
+  // the board straight back to sleep.
+  void discardInitialPowerButtonGesture();
   // Screen transition: discard queued input and ignore an inherited contact until release.
   void discardBufferedTouch();
   // Capture clock of the delivered touch frame; use for downstream gesture timers.
@@ -411,6 +416,17 @@ class InputManager {
   std::atomic<bool> touchQueueOverflow{false};
   std::atomic<uint32_t> touchGeneration{0};
   std::atomic<uint32_t> lastCapturedContactAt{0};
+  // Metalio Plus power is on the same expander as the buffered touch path.
+  // Keep its press/release edges while the main thread is blocked in an EPD
+  // refresh so a short click cannot be lost between two polls.
+  std::atomic<uint8_t> bufferedPowerEvents{0};  // bit 0 = press, bit 1 = release
+  std::atomic<uint32_t> bufferedPowerPressAt{0};
+  std::atomic<uint32_t> bufferedPowerReleaseAt{0};
+  std::atomic<bool> bufferedPowerResync{false};
+  std::atomic<bool> bufferedPowerIgnoreUntilRelease{false};
+  bool bufferedPowerSampleValid = false;
+  bool bufferedPowerPressed = false;
+  uint32_t bufferedPowerGoodAt = 0;
   uint32_t bufferedTouchAt = 0;
   bool bufferedTouchWaitRelease = false;
   uint32_t bufferedTouchWaitSince = 0;

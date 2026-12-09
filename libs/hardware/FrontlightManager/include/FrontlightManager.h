@@ -127,6 +127,11 @@ class FrontlightManager {
   uint8_t brightness() const { return _brightness; }
   uint8_t brightnessLevel() const { return _brightnessLevel; }
   uint8_t colorTemperature() const { return _warmPercent; }
+#if FREEINK_DEVICE_EEGO_A4
+  // EEGO-only channel-balance trim. 50% preserves the requested warm/cool mix.
+  void setEegoBalance(uint8_t percent);
+  uint8_t eegoBalance() const { return _eegoBalance; }
+#endif
 
  private:
 #if FREEINK_CAP_FRONTLIGHT
@@ -173,4 +178,7 @@ class FrontlightManager {
   uint32_t _lastTotalDuty = 0;
   uint8_t _lastBrightness = 50;
   uint8_t _warmPercent = 50;  // neutral by default
+#if FREEINK_DEVICE_EEGO_A4
+  uint8_t _eegoBalance = 50;  // neutral channel-balance trim
+#endif
 };

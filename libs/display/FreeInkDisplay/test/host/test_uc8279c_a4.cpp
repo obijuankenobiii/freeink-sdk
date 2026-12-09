@@ -21,6 +21,7 @@ int main(int argc, char** argv) {
   // A real reader AA turn: base -> gray masks -> restore base -> different page.
   // The target differs from both the old base and the gray selector planes.
   for (size_t i = 0; i < bytes; ++i) bw[i] = static_cast<uint8_t>(i * 37);
+  const auto firstPageBase = bw;
   driver.display(bus, bw.data(), nullptr, RefreshMode::Full, false);
   driver.copyGrayscaleLsb(bus, gray.data());
   driver.copyGrayscaleMsb(bus, gray.data());
@@ -29,12 +30,13 @@ int main(int argc, char** argv) {
   for (auto& b : bw) b = static_cast<uint8_t>(~b);
   driver.display(bus, bw.data(), nullptr, RefreshMode::Fast, false);
   assert(bus.interval == 0xd7 && bus.lutBytes == 49);
-  // X4's post-AA FAST path drives every target pixel, including old text to white.
+  // The EEGO Gray3 path treats the darker AA mask as black when only one gray
+  // tone is available; the retained old image therefore contains the white
+  // portion of the original base, not the removed dark mask.
   for (size_t i = 0; i < bytes; ++i) {
     const auto physical = (551 - i / 96) * 96 + i % 96;
     assert(bus.newAtRefresh[physical] == bw[i]);
-    assert(bus.oldAtRefresh[physical] == static_cast<uint8_t>(~bw[i]) &&
-           "post-AA FAST leaves white target pixels without a clearing transition");
+    assert(bus.oldAtRefresh[physical] == static_cast<uint8_t>(firstPageBase[i] & ~gray[i]));
   }
   assert(bus.oldPlane == bus.newPlane && "displayed B/W frame was not retained as the next baseline");
   // The next ordinary FAST paint must diff against the displayed frame.
@@ -114,7 +116,7 @@ int main(int argc, char** argv) {
   }
 
   // Absolute planes go out as the stock firmware sends them: MSB -> DTM1,
-  // LSB -> DTM2, uninverted, after stock's two-pass pre-clear to black.
+  // LSB -> DTM2, uninverted, in one direct four-gray refresh.
   {
     std::vector<uint8_t> lsb(bytes), msb(bytes);
     for (size_t i = 0; i < bytes; ++i) {
@@ -126,13 +128,7 @@ int main(int argc, char** argv) {
     driver.copyGrayscaleLsb(bus, lsb.data());
     driver.copyGrayscaleMsb(bus, msb.data());
     driver.displayGray(bus, bw.data(), false, nullptr, true);
-    assert(bus.refreshes == before + 3 && "absolute gray pre-clears twice, then paints");
-    // Stock's halved GC record 0x20 (V1.0.3 lockscreen pre-clear).
-    const std::vector<uint8_t> half20 = {0x01, 0x0c, 0x02, 0x07, 0x05, 0x01, 0x01, 0x01,
-                                         0x05, 0x00, 0x00, 0x00, 0x01, 0x01, 0x01};
-    bool sawHalf = false;
-    for (const auto& r : bus.lut20s) sawHalf |= r.size() == 49 && std::equal(half20.begin(), half20.end(), r.begin());
-    assert(sawHalf && "pre-clear must load stock's halved GC waveform");
+    assert(bus.refreshes == before + 1 && "absolute gray must use one direct refresh");
     for (size_t i = 0; i < bytes; ++i) {
       const auto physical = (551 - i / 96) * 96 + i % 96;
       assert(bus.oldAtRefresh[physical] == msb[i] && bus.newAtRefresh[physical] == lsb[i]);
@@ -174,7 +170,7 @@ int main(int argc, char** argv) {
   {
     // Idle retains Gray3 history/session. The same page again must resume with
     // one power-on and one refresh, with no register reinitialization.
-    fakeMillis() += 500;
+    fakeMillis() += 1500;
     driver.controllerIdle(bus);
     const auto ons = bus.powerOns, settings = bus.panelSettings;
     const auto before = bus.refreshes;
@@ -420,10 +416,10 @@ int main(int argc, char** argv) {
       const auto refreshedAt = fakeMillis();
       driver.controllerIdle(bus);
       assert(bus.commands.size() == commandCount && "idle must not power off immediately after a refresh");
-      fakeMillis() = refreshedAt + 498;  // millis() advances once per call in this harness
+      fakeMillis() = refreshedAt + 1498;  // millis() advances once per call in this harness
       driver.controllerIdle(bus);
-      assert(bus.commands.size() == commandCount && "idle must retain power through 499 ms");
-      driver.controllerIdle(bus);  // exactly 500 ms since the completed refresh
+      assert(bus.commands.size() == commandCount && "idle must retain power through 1499 ms");
+      driver.controllerIdle(bus);  // exactly 1500 ms since the completed refresh
       driver.controllerIdle(bus);
       assert(bus.powerOffs == offs + 1 && bus.deepSleeps == sleeps);
       assert(bus.commands.size() == commandCount + 1 && bus.commands.back() == 0x02 &&
@@ -480,7 +476,9 @@ int main(int argc, char** argv) {
         lsb[i] = static_cast<uint8_t>(next() >> 8);
         for (unsigned bit = 0; bit < 8; ++bit) {
           const uint8_t mask = static_cast<uint8_t>(0x80 >> bit);
-          level[i * 8 + bit] = (msb[i] & ~lsb[i] & mask) ? 1 : (base[i] & mask ? 0 : 3);
+          const bool lightGray = (msb[i] & ~lsb[i] & mask) != 0;
+          const bool darkGray = (lsb[i] & mask) != 0;
+          level[i * 8 + bit] = lightGray ? 1 : (darkGray || !(base[i] & mask) ? 3 : 0);
           // Without Gray3 history the base is shown first, as plain B/W.
           if (!history) shown[i * 8 + bit] = base[i] & mask ? 0 : 3;
         }

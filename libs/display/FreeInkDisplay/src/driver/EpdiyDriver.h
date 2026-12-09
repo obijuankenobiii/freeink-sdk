@@ -10,11 +10,11 @@
 // front buffer. EPDiy keeps the previous frame itself, so `prev` is unused.
 // Full clears the glass and draws every pixel from white; Half drives every
 // pixel with GC16 (unchanged ones included, which cleans DU residue); Fast uses
-// DU on changed pixels unless it changes over a quarter of the screen, which
-// then runs GC16 on the changed pixels because DU leaves a ghost of the old screen. Grayscale overlays
-// (text anti-aliasing, images) are painted into the same front buffer as two
-// extra grey levels and drawn with GC16 over the B/W base. A 16-level image
-// (displayGray16Image) is mapped into the front buffer and drawn with GC16.
+// the panel's normal 20-phase DU waveform. Grayscale overlays
+// (text anti-aliasing, images) are painted into the same front buffer as dark
+// gray, light gray, and a two-plane true-black selector, then drawn with the
+// vendor's 30-phase non-flashing GL waveform over the B/W base. A 16-level
+// image (displayGray16Image) is mapped into the front buffer and drawn with GC16.
 //
 // Selection: linked only when FREEINK_DRIVER_EPDIY (derived from
 // FREEINK_DEVICE_METALIO_EINK4_PLUS), which also needs the Epdiy and
@@ -37,6 +37,10 @@ class EpdiyDriver : public PanelDriver {
   void begin(EpdBus& bus) override;
   void deepSleep(EpdBus& bus) override;
   void display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) override;
+  bool supportsAsyncDisplay() const override;
+  bool asyncDisplayBusy() const override;
+  bool displayStart(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) override;
+  void displayFinish(EpdBus& bus, const uint8_t* fb) override;
 
   GrayscaleCapabilities grayscaleCapabilities(GrayscaleMode mode = GrayscaleMode::Overlay) const override {
     if (mode != GrayscaleMode::Overlay) return {};
@@ -50,10 +54,16 @@ class EpdiyDriver : public PanelDriver {
   void writeGrayscalePlaneStrip(EpdBus& bus, GrayPlane plane, const uint8_t* rows, uint16_t yStart,
                                 uint16_t numRows) override;
   void displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, const unsigned char* lut, bool factoryMode) override;
+  void cleanupGrayscaleBuffers(EpdBus& bus, const uint8_t* bw) override;
+  bool canUpdateGrayBufferWindow() const override { return true; }
+  bool displayGrayBufferWindow(EpdBus& bus, const uint8_t* fb, bool turnOff, const unsigned char* lut,
+                               bool factoryMode, uint16_t x, uint16_t y, uint16_t w, uint16_t h) override;
 
   // fast drives the changed pixels; otherwise every pixel (as Half).
   bool supportsGray16Image() const override { return true; }
   bool displayGray16Image(EpdBus& bus, const uint8_t* levels, bool turnOff, bool fast = false) override;
+  bool displayGray16ImageWindow(EpdBus& bus, const uint8_t* levels, bool turnOff, bool fast,
+                                uint16_t x, uint16_t y, uint16_t w, uint16_t h) override;
   // Calibration. paths[l] = {frames toward black from white, frames back
   // toward white after them, frames toward white that clear the level};
   // paths[0] (white) holds the top-up for unchanged pixels instead: its first

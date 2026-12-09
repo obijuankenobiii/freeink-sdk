@@ -103,10 +103,16 @@ inline bool ensureBooted(uint32_t waitMs = 0) {
   static bool ready = false;
   static bool tried = false;
   static unsigned long lastFailure = 0;
+  static bool diagnosticPrinted = false;
   if (ready) return true;
   freeink::enableI2cBusLock();  // first call runs in setup(), before the render task exists
   if (waitMs == 0 && tried && millis() - lastFailure < RETRY_GAP_MS) return false;
   tried = true;
+  if (!diagnosticPrinted) {
+    Serial.printf("[%lu] [METALIO][I2C] init sda=%d scl=%d hz=%lu tca=0x%02X\n", millis(), I2C_SDA, I2C_SCL,
+                  static_cast<unsigned long>(I2C_HZ), EXPANDER_ADDR);
+    diagnosticPrinted = true;
+  }
   // Holds latched for deep sleep survive a CPU reset and would pin the bus.
   gpio_hold_dis(static_cast<gpio_num_t>(I2C_SDA));
   gpio_hold_dis(static_cast<gpio_num_t>(I2C_SCL));
@@ -117,11 +123,16 @@ inline bool ensureBooted(uint32_t waitMs = 0) {
       if (Wire.begin(I2C_SDA, I2C_SCL, I2C_HZ)) {
         Wire.setTimeOut(10);
         uint16_t probe;
-        if (readRegister(6, probe)) break;
+        if (readRegister(6, probe)) {
+          Serial.printf("[%lu] [METALIO][I2C] tca probe ok input=0x%04X\n", millis(), probe);
+          break;
+        }
       }
     }
     if (millis() - start >= waitMs) {
       lastFailure = millis();
+      Serial.printf("[%lu] [METALIO][I2C] tca probe failed after %lu ms\n", millis(),
+                    static_cast<unsigned long>(millis() - start));
       return false;
     }
     delay(50);
@@ -143,6 +154,7 @@ inline bool ensureBooted(uint32_t waitMs = 0) {
   }
   delay(300);  // FT6336U needs 300 ms after reset (vendor Trsi)
   ready = true;
+  Serial.printf("[%lu] [METALIO][I2C] tca outputs configured; touch reset released\n", millis());
   return true;
 }
 
@@ -176,46 +188,32 @@ inline void routeUsbToOtg(bool otg) {
   digitalWrite(USB_SWITCH_GPIO, otg ? LOW : HIGH);
 }
 
-// Call only after display.deepSleep() and storage shutdown. The vendor firmware
-// toggles the power-switch pulse line (P1.3) every 100 ms, 15 times, until the
-// power-switch chip cuts power, which it does with USB connected too (measured).
-// It returns only if the switch did not respond.
-inline void powerOff() {
-  if (!ensureBooted()) return;
-  setOutputs((1u << PIN_MOTOR) | (1u << PIN_AMP_ENABLE), 0);
-  for (int i = 0; i < 15; ++i) {
-    setOutput(PIN_POWER_PULSE, true);
-    delay(100);
-    setOutput(PIN_POWER_PULSE, false);
-    delay(100);
-  }
-}
-
-// Stays awake on the sleep screen and restarts on the next power-key press:
-// the last resort when neither the power cut nor a key-wake deep sleep works.
-[[noreturn]] inline void waitForPowerKeyThenRestart() {
-  while (readPressedKeys() & (1u << PIN_POWER_KEY)) delay(50);  // the press that slept
+// The Plus vendor firmware keeps the S31 alive in light sleep for the normal
+// power-button sleep path.  P1.7 is behind the TCA9555 and the expander's
+// open-drain INT is shared with the accelerometer on GPIO2, so the wake source
+// must be armed only after reading the input port and waiting for that line to
+// return high.  A hard power-off pulse train does not support short wake.
+// Call only after display.deepSleep() and storage shutdown. The Plus vendor
+// sequence sends fifteen 100/100 ms pulses, pauses 200 ms, then repeats until
+// the power controller removes the rail. Keep the pause: it is the boundary
+// used by the controller between shutdown pulse trains and lets a subsequent
+// short press be interpreted as a clean hardware power-on.
+[[noreturn]] inline void powerOff() {
+  constexpr uint8_t kPulseCount = 15;
   for (;;) {
-    if (readPressedKeys() & (1u << PIN_POWER_KEY)) esp_restart();
-    delay(100);
+    if (!ensureBooted()) {
+      delay(1000);
+      continue;
+    }
+    setOutputs((1u << PIN_MOTOR) | (1u << PIN_AMP_ENABLE), 0);
+    for (uint8_t pulse = 0; pulse < kPulseCount; ++pulse) {
+      setOutput(PIN_POWER_PULSE, true);
+      delay(100);
+      setOutput(PIN_POWER_PULSE, false);
+      delay(100);
+    }
+    delay(200);
   }
 }
-
-// Readies a deep sleep that wakes on the expander's INT (GPIO2): waits for the
-// power key that requested sleep to be released, then reads the input port to
-// release INT. Returns true when INT idles high; INT held low (a key down, or
-// the accelerometer's INT1 asserting) would end the sleep at once. Any expander
-// input can wake the board this way, so check powerKeyHeld() after the wake.
-inline bool prepareKeyWake() {
-  while (readPressedKeys() & (1u << PIN_POWER_KEY)) delay(50);  // the press that slept
-  delay(50);
-  uint16_t inputs;
-  readInputs(inputs);
-  pinMode(EXPANDER_INT_GPIO, INPUT_PULLUP);
-  return digitalRead(EXPANDER_INT_GPIO) == HIGH;
-}
-
-// True when the power key is held now; for checking a deep-sleep wake.
-inline bool powerKeyHeld() { return (readPressedKeys() & (1u << PIN_POWER_KEY)) != 0; }
 }  // namespace metalioplus
 }  // namespace freeink

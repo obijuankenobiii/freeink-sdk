@@ -185,9 +185,17 @@ void Uc8279cA4Driver::fillControllerRam(EpdBus& bus, const uint8_t command, cons
   bus.fillPlane(command, fill, CONTROLLER_HEIGHT, _widthBytes);
 }
 
-void Uc8279cA4Driver::refresh(EpdBus& bus, const uint8_t* bwBaseline, const bool runIdleHook) {
+void Uc8279cA4Driver::refresh(EpdBus& bus, const uint8_t* bwBaseline, const bool runIdleHook,
+                              const bool waitForCompletion) {
   ensurePowerOn(bus);
   bus.cmd(CMD_DISPLAY_REFRESH);
+  if (!waitForCompletion) {
+    // The panel owns the BUSY interval now. displayFinish() waits for the
+    // waveform and writes the differential baseline after the controller is
+    // no longer reading its RAM.
+    _pendingRefresh = true;
+    return;
+  }
   bool refreshDone = false;
   if (runIdleHook && _idleHook) {
     const auto hook = _idleHook;
@@ -217,6 +225,7 @@ void Uc8279cA4Driver::refresh(EpdBus& bus, const uint8_t* bwBaseline, const bool
 }
 
 void Uc8279cA4Driver::begin(EpdBus& bus) {
+  _pendingRefresh = false;
   _redriveAfterGray = false;
   _gray3HistoryValid = false;
   _gray3Session = false;
@@ -228,15 +237,34 @@ void Uc8279cA4Driver::begin(EpdBus& bus) {
 
 void Uc8279cA4Driver::display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, const RefreshMode mode,
                               const bool turnOff) {
+  const bool deferred = displayStart(bus, fb, prev, mode, turnOff);
+  if (deferred) displayFinish(bus, fb);
+}
+
+bool Uc8279cA4Driver::displayStart(EpdBus& bus, const uint8_t* fb, const uint8_t* prev,
+                                   const RefreshMode mode, const bool turnOff) {
   (void)prev;
   (void)turnOff;  // the panel stays powered after refresh(), as on stock
   _overlayPass = true;  // a B/W paint ends an announced absolute pass
-  displayBw(bus, fb, mode);
+  displayBw(bus, fb, mode, /*waitForCompletion=*/false);
   // A B/W refresh never runs the idle hook; it must not outlive this call.
   clearIdleHook();
+  return _pendingRefresh;
 }
 
-void Uc8279cA4Driver::displayBw(EpdBus& bus, const uint8_t* fb, const RefreshMode mode) {
+void Uc8279cA4Driver::displayFinish(EpdBus& bus, const uint8_t* fb) {
+  if (!_pendingRefresh) return;
+  bus.waitBusy(" A4 refresh");
+  _pendingRefresh = false;
+  _lastRefreshMs = millis();
+  // The next differential update diffs against this baseline. This must stay
+  // after BUSY completes because the panel reads controller RAM throughout
+  // the waveform.
+  if (fb) writeFrame(bus, CMD_DTM1, fb);
+}
+
+void Uc8279cA4Driver::displayBw(EpdBus& bus, const uint8_t* fb, const RefreshMode mode,
+                                const bool waitForCompletion) {
   // The Gray3 history, while valid, is what the panel shows.
   const bool afterGray3 = _gray3HistoryValid && _gray3Code;
   // Any B/W refresh replaces what a Gray3 transition would start from.
@@ -292,7 +320,7 @@ void Uc8279cA4Driver::displayBw(EpdBus& bus, const uint8_t* fb, const RefreshMod
     _firstRefreshPending = false;
   }
   writeFrame(bus, CMD_DTM2, fb);
-  refresh(bus, fb);
+  refresh(bus, waitForCompletion ? fb : nullptr, /*runIdleHook=*/false, waitForCompletion);
   // The displayed B/W frame is the base any following overlay gray pass folds
   // onto, however the caller started that pass.
   if (!_grayBase) _grayBase = allocateGrayBuffer();
@@ -359,7 +387,7 @@ bool Uc8279cA4Driver::allocateGray3() {
 // Each pixel's code comes from its new level and the level already on the
 // panel (stock V1.0.3's codes): unchanged white and gray pixels hold, black is
 // always re-driven, a pixel turning white is cleared, a new gray pixel takes
-// the gray record. With twoGrays, _grayLsb marks the darker gray pixels: the
+// the gray record. With twoGrays, _grayMsb marks the darker gray pixels: the
 // gray record leaves every new gray pixel at that level, and the pixels of the
 // lighter level are lightened further by a second refresh (code 01). The codes
 // are worked out a row at a time on the stack: the DTM1 plane goes straight to
@@ -378,14 +406,23 @@ void Uc8279cA4Driver::writeGray3Page(EpdBus& bus, const bool inverted, const boo
   for (int y = static_cast<int>(_height) - 1; y >= 0; --y, out += _widthBytes) {
     const size_t row = static_cast<size_t>(y) * _widthBytes;
     memcpy(base, _grayBase + row, w);
-    memcpy(gray, _grayMsb + row, w);
+    // EEGO's overlay table uses MSB for the dark level and LSB for the light
+    // level: 00=hold, 11=dark, 01=light. Keep that mapping in the Gray3
+    // transition logic instead of collapsing both levels into black.
+    memcpy(gray, _grayLsb + row, w);
     memcpy(wasWhite, _gray3White + row, w);
     memcpy(wasGray, _gray3Middle + row, w);
-    if (twoGrays) memcpy(dark, _grayLsb + row, w);
+    if (twoGrays) memcpy(dark, _grayMsb + row, w);
     if (_gray3Light) memcpy(wasLight, _gray3Light + row, w);
     for (uint16_t xb = 0; xb < w; ++xb) {
-      const uint8_t g = gray[xb];
-      const auto white = static_cast<uint8_t>(inverted ? ~(base[xb] | g) : base[xb] & ~g);
+      // Gray3 has only one usable gray level when full-tone mode is off. The
+      // renderer still marks darker AA coverage in both masks; that level
+      // must become black, not white. Fold it into the B/W base before
+      // computing the transition and keep it out of the stored gray history.
+      const uint8_t darkMask = twoGrays ? 0 : _grayMsb[row + xb];
+      const uint8_t g = static_cast<uint8_t>(gray[xb] & ~darkMask);
+      const uint8_t basePixel = static_cast<uint8_t>(base[xb] & ~darkMask);
+      const auto white = static_cast<uint8_t>(inverted ? ~(basePixel | g) : basePixel & ~g);
       const auto black = static_cast<uint8_t>(~(white | g));
       const auto light = static_cast<uint8_t>(twoGrays ? g & ~dark[xb] : 0);
       // The gray record also redraws a pixel that was the lighter gray and is
@@ -405,7 +442,13 @@ void Uc8279cA4Driver::writeGray3Page(EpdBus& bus, const bool inverted, const boo
     txn.writeBytes(hi, w);
     memcpy(_gray3Code + out, lo, w);
     memcpy(_gray3White + row, wasWhite, w);
-    memcpy(_gray3Middle + row, gray, w);
+    if (twoGrays) {
+      memcpy(_gray3Middle + row, gray, w);
+    } else {
+      for (uint16_t xb = 0; xb < w; ++xb) {
+        _gray3Middle[row + xb] = static_cast<uint8_t>(gray[xb] & ~_grayMsb[row + xb]);
+      }
+    }
     if (twoGrays) memcpy(_gray3Lighten + out, lighten, w);
     if (_gray3Light) memcpy(_gray3Light + row, wasLight, w);
   }
@@ -602,22 +645,10 @@ void Uc8279cA4Driver::displayGray(EpdBus& bus, const uint8_t* fb, const bool tur
   _gray3HistoryValid = false;
   _gray3Session = false;
 
-  // Stock V1.0.3's lockscreen sequence. Pre-clear ("GC-black-2x-half") in the
-  // B/W session: black to DTM2, no DTM1 write, two refreshes with the halved
-  // GC waveform.
-  if (_grayControllerMode) {
-    hardwareReset(bus);
-    initController(bus, Session::Bw);
-  }
-  ensurePowerOn(bus);
-  const uint8_t clearInterval = 0x97;
-  bus.cmdData(CMD_VCOM_DATA_INTERVAL, &clearInterval, 1);
-  loadHalfFullLut(bus);
-  fillControllerRam(bus, CMD_DTM2, 0x00);
-  bus.cmd(CMD_DISPLAY_REFRESH);
-  bus.waitBusy(" A4 refresh");
-  refresh(bus);
-
+  // Direct HQ input already contains both absolute gray planes. Do not run
+  // the stock lock-screen black pre-clear here: it adds a separate visible
+  // flash before the actual image and is unnecessary when the four-gray LUT
+  // drives every pixel from its current state.
   hardwareReset(bus);
   initController(bus, Session::FourGray);
   // Stock wire order: MSB -> DTM1 (0x10), LSB -> DTM2 (0x13), uninverted, so
@@ -648,14 +679,15 @@ void Uc8279cA4Driver::cleanupGrayscaleBuffers(EpdBus& bus, const uint8_t* bw) {
   _basePending = false;
 }
 
-// Stock V1.0.3's idle power-off: 500 ms after a refresh, with no further work
-// pending, it sends POWER_OFF (logged "EPD reader idle POF") and the next
-// refresh powers the panel back on. The controller keeps its registers and RAM.
+// Keep the panel rails up briefly after a refresh, with no further work
+// pending, before sending POWER_OFF. Picco uses a 1500 ms hold for the same
+// reason: powering the panel down too quickly lets a static page drift and
+// show gray charge. The controller keeps its registers and RAM.
 // The delay is timed here, from the last refresh, so callers can call this
 // whenever they are otherwise idle.
 void Uc8279cA4Driver::controllerIdle(EpdBus& bus) {
-  constexpr unsigned long IDLE_POWER_OFF_MS = 500;
-  if (!_screenOn || _basePending || millis() - _lastRefreshMs < IDLE_POWER_OFF_MS) return;
+  constexpr unsigned long IDLE_POWER_OFF_MS = 1500;
+  if (_pendingRefresh || !_screenOn || _basePending || millis() - _lastRefreshMs < IDLE_POWER_OFF_MS) return;
   bus.cmd(CMD_POWER_OFF);
   bus.waitBusy(" A4 power-off");
   _screenOn = false;

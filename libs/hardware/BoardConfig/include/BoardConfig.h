@@ -382,7 +382,8 @@
 #define FREEINK_CAP_COLOR (FREEINK_DEVICE_M5)
 #endif
 #ifndef FREEINK_CAP_AUDIO
-#define FREEINK_CAP_AUDIO (FREEINK_DEVICE_MURPHY || FREEINK_DEVICE_M5 || FREEINK_DEVICE_METALIO_EINK4)
+#define FREEINK_CAP_AUDIO (FREEINK_DEVICE_MURPHY || FREEINK_DEVICE_M5 || FREEINK_DEVICE_METALIO_EINK4 || \
+                          FREEINK_DEVICE_METALIO_EINK4_PLUS)
 #endif
 // Microphone capture (PDM or module I2S). Separate from FREEINK_CAP_AUDIO (output): the
 // Sticky has a PDM mic but no output codec. The Microphone lib compiles its
@@ -1615,7 +1616,10 @@ constexpr BoardProfile EEGO_A4 = {
     {42, 45, 21, 14, 13, 41, 6},
     20000000,
     // SD power enable: set at runtime (GPIO6, active-low) on units with the CW2015.
-    {39, 40, 38, 47, PIN_UNASSIGNED, true, 20000000},
+    // The EEGO card is on the dedicated HSPI bus. Use the same 40 MHz
+    // transaction rate as the shared SD manager default; the old 20 MHz
+    // profile made large TTF reads dominate reader entry.
+    {39, 40, 38, 47, PIN_UNASSIGNED, true, 40000000},
     // UP DOWN POWER. Power is active-HIGH (press drives 3V3) with a weak
     // external pull-down; INPUT_PULLDOWN required (InputManager honors the
     // polarity for pinMode). An internal pull-up leaves the pin mid-rail and
@@ -1920,7 +1924,9 @@ static_assert(PICCO.displayWidth / 8 * PICCO.displayHeight == 48000,
 // Input: BOOT (GPIO61) = confirm; volume +/- and the power key sit on the TCA9555
 // (P1.0/P1.1/P1.7) and are read in InputManager. FT6336U touch at 0x38 (INT=GPIO5,
 // reset on TCA P1.2) also reports the HOME/PREV/NEXT bezel keys below the glass.
-// Audio (BH1098G module) is not wired yet.
+// Audio uses the BH1098G module: UART1 39/38 selects local mode and duplex
+// I2S is BCLK42/WS43/DOUT44/DIN45. The external module supplies the clocks;
+// P0.4 enables its speaker amplifier.
 // Panel x=0 is at the top of the device held upright and y=0 at its right edge,
 // which is the renderer's Portrait mapping, so the mount needs no flip.
 constexpr BoardProfile METALIO_EINK4_PLUS = {
@@ -1946,7 +1952,8 @@ constexpr BoardProfile METALIO_EINK4_PLUS = {
      PIN_UNASSIGNED, true, false, true, true},
     // Match vendor PWM timing and resolution.
     {6, 20000, 10, true, 7},
-    NO_AUDIO,
+    {AudioOutput::MetalioModule, 42, 43, 44, PIN_UNASSIGNED, PIN_UNASSIGNED, true,
+     PIN_UNASSIGNED, PIN_UNASSIGNED, PIN_UNASSIGNED, 0, PIN_UNASSIGNED},
     NO_LEDS,
     NO_FLIP,
     // SDMMC 4-bit on the S31's dedicated SDIO pads: CLK24 CMD25 D0=20 D1=21 D2=22 D3=23.
@@ -2671,7 +2678,7 @@ inline void releaseSdRail() {
   }
 }
 inline bool hasMic() { return ACTIVE.mic.input != MicInput::None; }
-inline bool hasHaptics() { return ACTIVE.haptic.gpio != PIN_UNASSIGNED; }
+inline bool hasHaptics() { return ACTIVE.haptic.viaExpander || ACTIVE.haptic.gpio != PIN_UNASSIGNED; }
 inline bool hasBuzzer() { return ACTIVE.audio.buzzer != PIN_UNASSIGNED; }
 inline bool hasRtc() { return ACTIVE.sensors.rtcAddr != 0; }
 inline bool hasTempHumidity() { return ACTIVE.sensors.tempHumidityAddr != 0; }

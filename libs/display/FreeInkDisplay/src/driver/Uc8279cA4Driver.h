@@ -21,6 +21,9 @@ class Uc8279cA4Driver : public PanelDriver {
   void deepSleep(EpdBus& bus) override;
   void controllerIdle(EpdBus& bus) override;
   void display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) override;
+  bool displayStart(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) override;
+  void displayFinish(EpdBus& bus, const uint8_t* fb) override;
+  bool supportsAsyncDisplay() const override { return true; }
   // Overlay (anti-aliased text) uses stock's reader "Gray3" path: the B/W base
   // and its gray masks go out as a transition from the previous Gray3 page, so
   // a page turn drives only the pixels that change, in one refresh. A page has
@@ -74,9 +77,10 @@ class Uc8279cA4Driver : public PanelDriver {
   void sendGray3Plane(EpdBus& bus, bool dtm1, const uint8_t* codes);
   void loadGray3Lut(EpdBus& bus, bool anyBlack, bool anyWhiteClear);
   void fillControllerRam(EpdBus& bus, uint8_t command, uint8_t fill);
-  void refresh(EpdBus& bus, const uint8_t* bwBaseline = nullptr, bool runIdleHook = false);
+  void refresh(EpdBus& bus, const uint8_t* bwBaseline = nullptr, bool runIdleHook = false,
+               bool waitForCompletion = true);
   // display() without ending the idle hook's lifetime, for use inside displayGray().
-  void displayBw(EpdBus& bus, const uint8_t* fb, RefreshMode mode);
+  void displayBw(EpdBus& bus, const uint8_t* fb, RefreshMode mode, bool waitForCompletion = true);
   void clearIdleHook() {
     _idleHook = nullptr;
     _idleHookCtx = nullptr;
@@ -88,6 +92,7 @@ class Uc8279cA4Driver : public PanelDriver {
   uint16_t _height;
   uint16_t _widthBytes;
   bool _screenOn = false;
+  bool _pendingRefresh = false;
   unsigned long _lastRefreshMs = 0;  // millis() when the last refresh() finished
   bool _grayControllerMode = false;
   bool _readerRefresh = false;  // the host is presenting book pages

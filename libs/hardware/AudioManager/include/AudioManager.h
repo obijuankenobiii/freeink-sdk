@@ -55,6 +55,11 @@ class AudioManager {
   // Convenience: play from a memory buffer (e.g. an embedded default sound).
   bool playBuffer(const uint8_t* data, size_t len, bool loop);
 
+  // Streams one decoded PCM block directly to the Metalio speaker. The module
+  // is clocked at 16 kHz; other source rates are converted while writing.
+  bool writePcm(const int16_t* samples, size_t sampleCount, uint8_t sourceChannels,
+                uint32_t sourceSampleRate, uint32_t timeoutMs = 1000);
+
   void stop();
   bool isPlaying() const { return playing_; }
 
@@ -96,6 +101,12 @@ class AudioManager {
   void* txChan_ = nullptr;  // i2s_chan_handle_t (kept void* to slim the header)
   volatile bool chanEnabled_ = false;
   uint32_t currentRate_ = 0;
+  bool pcmActive_ = false;
+  uint32_t pcmRate_ = 0;
+  uint32_t pcmAccumulator_ = 0;
+  int16_t pcmPreviousLeft_ = 0;
+  int16_t pcmPreviousRight_ = 0;
+  bool pcmHasPrevious_ = false;
 };
 
 }  // namespace freeink

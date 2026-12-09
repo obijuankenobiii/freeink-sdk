@@ -13,6 +13,11 @@
 #include <Wire.h>
 #include <driver/gpio.h>  // gpio_hold_en/dis in prepareForDeepSleep()/begin()
 
+#if defined(FREEINK_DEVICE_METALIO_EINK4_PLUS) && FREEINK_DEVICE_METALIO_EINK4_PLUS && \
+    defined(ARDUINO) && ESP_ARDUINO_VERSION_MAJOR >= 3
+#include "esp32-hal-ledc.h"
+#endif
+
 #include "FrontlightManager.h"
 #ifdef FREEINK_FRONTLIGHT_LS
 #include <driver/ledc.h>
@@ -140,7 +145,19 @@ void detachChannel(int8_t /*gpio*/, uint8_t ch) {
   ledc_stop(LEDC_LOW_SPEED_MODE, static_cast<ledc_channel_t>(ch), 0);
 }
 #elif defined(ARDUINO) && ESP_ARDUINO_VERSION_MAJOR >= 3
-bool attachChannel(int8_t gpio, uint8_t /*ch*/, uint32_t freq, uint8_t bits) { return ledcAttach(gpio, freq, bits); }
+bool attachChannel(int8_t gpio, uint8_t /*ch*/, uint32_t freq, uint8_t bits) {
+#if defined(FREEINK_DEVICE_METALIO_EINK4_PLUS) && FREEINK_DEVICE_METALIO_EINK4_PLUS
+  // The preview S31 LEDC port advertises XTAL as Arduino's default source,
+  // but its legacy driver path treats that value as a low-speed selector and
+  // aborts. AUTO lets the S31 driver choose a valid global LEDC clock.
+  static bool clockSourceConfigured = false;
+  if (!clockSourceConfigured) {
+    if (!ledcSetClockSource(LEDC_AUTO_CLK)) return false;
+    clockSourceConfigured = true;
+  }
+#endif
+  return ledcAttach(gpio, freq, bits);
+}
 void writeChannel(int8_t gpio, uint8_t /*ch*/, uint32_t duty) { ledcWrite(gpio, duty); }
 void detachChannel(int8_t gpio, uint8_t /*ch*/) { ledcDetach(gpio); }
 #else
@@ -379,13 +396,21 @@ void FrontlightManager::applyLm3630a() {
     return code >= 255.0f ? 255 : static_cast<uint8_t>(code + 0.5f);
   };
   const float total = codeToLight(level);
-  const float warmShare = static_cast<float>(_warmPercent) / 100.0f;
-  uint8_t warm = _warmPercent == 0 ? 0 : lightToCode(total * warmShare);
-  uint8_t cool = _warmPercent == 100 ? 0 : lightToCode(total * (1.0f - warmShare));
+  int warmPercent = _warmPercent;
+#if FREEINK_DEVICE_EEGO_A4
+  // The EEGO trim is deliberately a channel bias around the user's selected
+  // warm/cool value. At 50% it is neutral; it cannot spatially correct the
+  // light guide, but it can compensate a channel imbalance on the panel.
+  warmPercent += static_cast<int>(_eegoBalance) - 50;
+  warmPercent = std::max(0, std::min(100, warmPercent));
+#endif
+  const float warmShare = static_cast<float>(warmPercent) / 100.0f;
+  uint8_t warm = warmPercent == 0 ? 0 : lightToCode(total * warmShare);
+  uint8_t cool = warmPercent == 100 ? 0 : lightToCode(total * (1.0f - warmShare));
   // At low brightness a share can fall below the IC's lowest visible code.
   // Give that light to the other channel so the total still matches.
   if (warm == 0 && cool == 0) {
-    (_warmPercent >= 50 ? warm : cool) = std::max<uint8_t>(4, lightToCode(total));
+    (warmPercent >= 50 ? warm : cool) = std::max<uint8_t>(4, lightToCode(total));
   } else if (warm == 0) {
     cool = lightToCode(total);
   } else if (cool == 0) {
@@ -815,3 +840,14 @@ void FrontlightManager::setColorTemperature(uint8_t warmPercent) {
   (void)warmPercent;
 #endif
 }
+
+#if FREEINK_DEVICE_EEGO_A4
+void FrontlightManager::setEegoBalance(uint8_t percent) {
+#if FREEINK_CAP_FRONTLIGHT
+  _eegoBalance = percent > 100 ? 100 : percent;
+  apply();
+#else
+  (void)percent;
+#endif
+}
+#endif

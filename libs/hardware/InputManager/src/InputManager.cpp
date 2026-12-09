@@ -346,6 +346,9 @@ InputManager::~InputManager() { endBufferedTouch(); }
 
 bool InputManager::beginBufferedTouch() {
 #if FREEINK_TOUCH_CST816S && (FREEINK_DEVICE_METALIO_EINK4 || FREEINK_DEVICE_METALIO_EINK4_PLUS)
+  // Match the Metalio vendor FT6336 feed priority.  Priority 2 can be
+  // starved by EPDiy's highest-priority line feeders during a waveform.
+  static constexpr UBaseType_t kMetalioTouchTaskPriority = 5;
   if (touchQueue) return true;
   if (_asyncTask || !touchDataEnabled || !(BoardConfig::isMetalioEInk4() || BoardConfig::isMetalioEInk4Plus())) return false;
   // FreeRTOS borrows these buffers; this InputManager frees them after deleting the queue.
@@ -367,7 +370,7 @@ bool InputManager::beginBufferedTouch() {
   lastCapturedContactAt = bufferedTouchAt;
   touchWorkerRunning = true;
   // SDK owns the queue and task until endBufferedTouch(); no hot-path allocations.
-  if (xTaskCreate(bufferedTouchTask, "fi_touch", 4096, this, 2, nullptr) != pdPASS) {
+  if (xTaskCreate(bufferedTouchTask, "fi_touch", 4096, this, kMetalioTouchTaskPriority, nullptr) != pdPASS) {
     touchWorkerRunning = false;
     endBufferedTouch();
     return false;
@@ -392,6 +395,33 @@ void InputManager::endBufferedTouch() {
   heap_caps_free(touchQueueControl);
   touchQueueStorage = nullptr;
   touchQueueControl = nullptr;
+#endif
+}
+
+void InputManager::discardInitialPowerButtonGesture() {
+#if FREEINK_TOUCH_CST816S && FREEINK_DEVICE_METALIO_EINK4_PLUS
+  if (!touchQueue || !BoardConfig::isMetalioEInk4Plus()) return;
+
+  constexpr uint8_t powerBit = static_cast<uint8_t>(1u << BTN_POWER);
+  const bool pressed = isPowerButtonPhysicallyPressed();
+  const uint32_t now = millis();
+
+  // The worker owns its sampled power state. Ask it to establish a fresh
+  // baseline on its next sample, and suppress the currently-held boot gesture
+  // until the physical key is released.
+  bufferedPowerEvents.store(0, std::memory_order_release);
+  bufferedPowerIgnoreUntilRelease.store(pressed, std::memory_order_release);
+  bufferedPowerResync.store(true, std::memory_order_release);
+
+  pressedEvents &= static_cast<uint8_t>(~powerBit);
+  releasedEvents &= static_cast<uint8_t>(~powerBit);
+  currentState &= static_cast<uint8_t>(~powerBit);
+  lastState &= static_cast<uint8_t>(~powerBit);
+  powerButtonPressStart = now;
+  powerButtonPressFinish = now;
+#else
+  // Kept as a no-op for the other board profiles so callers can remain
+  // board-agnostic without changing their power-button behavior.
 #endif
 }
 
@@ -438,6 +468,47 @@ void InputManager::captureTouchSample() {
   sample.atMs = millis();
   if (sample.ok && (sample.data[0] & 0x0F)) lastCapturedContactAt = sample.atMs;
   if (xQueueSend(touchQueue, &sample, 0) != pdTRUE) touchQueueOverflow = true;
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+  if (BoardConfig::isMetalioEInk4Plus()) {
+    // Read the expander directly here instead of calling readPressedKeys(),
+    // whose small polling cache belongs to the foreground path. This worker
+    // and the main loop can run concurrently while an EPD refresh is active.
+    uint16_t inputs = 0;
+    const bool keyRead = freeink::metalioplus::readInputs(inputs);
+    bool powerPressed = bufferedPowerPressed;
+    if (keyRead) {
+      powerPressed = (inputs & (1u << freeink::metalioplus::PIN_POWER_KEY)) == 0;
+      bufferedPowerGoodAt = sample.atMs;
+    } else if (!bufferedPowerSampleValid || sample.atMs - bufferedPowerGoodAt > 100) {
+      powerPressed = false;
+    }
+    if (!bufferedPowerSampleValid) {
+      // Establish the level without manufacturing a press at boot.
+      bufferedPowerSampleValid = true;
+      bufferedPowerPressed = powerPressed;
+    } else if (bufferedPowerResync.exchange(false, std::memory_order_acq_rel)) {
+      // The foreground boot path asked for a new baseline. Do not replay the
+      // power gesture that physically brought the board out of power-off.
+      bufferedPowerPressed = powerPressed;
+      bufferedPowerIgnoreUntilRelease.store(powerPressed, std::memory_order_release);
+      bufferedPowerEvents.store(0, std::memory_order_release);
+    } else if (bufferedPowerIgnoreUntilRelease.load(std::memory_order_acquire)) {
+      bufferedPowerPressed = powerPressed;
+      if (!powerPressed) {
+        bufferedPowerIgnoreUntilRelease.store(false, std::memory_order_release);
+      }
+    } else if (powerPressed != bufferedPowerPressed) {
+      bufferedPowerPressed = powerPressed;
+      if (powerPressed) {
+        bufferedPowerPressAt.store(sample.atMs, std::memory_order_release);
+        bufferedPowerEvents.fetch_or(1u, std::memory_order_release);
+      } else {
+        bufferedPowerReleaseAt.store(sample.atMs, std::memory_order_release);
+        bufferedPowerEvents.fetch_or(2u, std::memory_order_release);
+      }
+    }
+  }
+#endif
 }
 
 uint8_t InputManager::serviceBufferedTouch() {
@@ -613,7 +684,9 @@ uint8_t InputManager::getDigitalState() const {
   if (BoardConfig::ACTIVE.inputStyle != BoardConfig::InputStyle::DigitalConfirmBackHold &&
       BoardConfig::ACTIVE.inputStyle != BoardConfig::InputStyle::DigitalConfirmPowerHold) {
     if (isDigitalPressed(BoardConfig::ACTIVE.input.back)) state |= (1 << BTN_BACK);
+#if !FREEINK_DEVICE_METALIO_EINK4_PLUS
     if (isDigitalPressed(BoardConfig::ACTIVE.input.confirm)) state |= (1 << BTN_CONFIRM);
+#endif
   }
 
   if (isDigitalPressed(BoardConfig::ACTIVE.input.left)) state |= (1 << BTN_LEFT);
@@ -843,6 +916,22 @@ void InputManager::update() {
       applyStateChange(state, currentTime);
     }
   }
+#if FREEINK_TOUCH_CST816S && FREEINK_DEVICE_METALIO_EINK4_PLUS
+  if (touchQueue && BoardConfig::isMetalioEInk4Plus()) {
+    const uint8_t pendingPowerEvents = bufferedPowerEvents.exchange(0, std::memory_order_acq_rel);
+    constexpr uint8_t powerBit = static_cast<uint8_t>(1u << BTN_POWER);
+    if (pendingPowerEvents & 1u) {
+      pressedEvents |= powerBit;
+      currentState |= powerBit;
+      powerButtonPressStart = bufferedPowerPressAt.load(std::memory_order_acquire);
+    }
+    if (pendingPowerEvents & 2u) {
+      releasedEvents |= powerBit;
+      currentState &= static_cast<uint8_t>(~powerBit);
+      powerButtonPressFinish = bufferedPowerReleaseAt.load(std::memory_order_acquire);
+    }
+  }
+#endif
 #if FREEINK_TOUCH_CST816S && (FREEINK_DEVICE_METALIO_EINK4 || FREEINK_DEVICE_METALIO_EINK4_PLUS)
   if (touchQueue && state == currentState) bufferedButtonsSettling = false;
 #endif
