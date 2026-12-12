@@ -36,6 +36,9 @@ class EpdiyDriver : public PanelDriver {
 
   void begin(EpdBus& bus) override;
   void deepSleep(EpdBus& bus) override;
+  // Recondition the completed native image without replacing its AA pixels
+  // with the facade's 1-bpp frame. False when no completed image is retained.
+  bool refreshRetainedFrame();
   void display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) override;
   bool supportsAsyncDisplay() const override;
   bool asyncDisplayBusy() const override;

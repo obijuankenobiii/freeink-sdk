@@ -1029,6 +1029,20 @@ bool FreeInkDisplay::displayRetainedGrayscaleOverlay(uint16_t x, uint16_t y, uin
 
 void FreeInkDisplay::refreshDisplay(RefreshMode mode, bool turnOffScreen) { displayBuffer(mode, turnOffScreen); }
 
+bool FreeInkDisplay::refreshRetainedFrame() {
+#if FREEINK_DRIVER_EPDIY
+  if (_driver != &epdiyDriver()) return false;
+  DisplayPmLock pmLock;
+  syncPendingAsync();
+  if (!static_cast<EpdiyDriver*>(_driver)->refreshRetainedFrame()) return false;
+  _shadowValid = false;
+  _redRamSynced = false;
+  return true;
+#else
+  return false;
+#endif
+}
+
 void FreeInkDisplay::copyGrayscaleBuffers(const uint8_t* lsbBuffer, const uint8_t* msbBuffer) {
   if (!grayAllowed()) return;
   DisplayPmLock pmLock;

@@ -96,3 +96,30 @@ Physical validation is pending: verify actual module clocks, speaker volume,
 microphone gain, simultaneous playback/capture, repeated start/stop and standby
 current. The module remains in its configured mode after SDK resources are
 released; the supplied code does not establish a module sleep command.
+
+## Optional Plus Bluetooth output controller
+
+Plus consumers that manage the external chip themselves can define
+`FREEINK_METALIO_BLUETOOTH_AUDIO=1`. On their hardware control task, reuse
+UART1 RX38/TX39 at 115200, then set `audioBus().uartControlled` to
+preserve the control UART across I2S lifetimes. Release the SDK's Arduino UART
+with `audioBus().uart.end()` before installing a native IDF UART driver; never
+install two drivers for the same port. Set `modeReady`
+only after the selected mode acknowledgement, and `externalOutput` while
+routing to a Bluetooth peer. Audio acquisition then preserves that mode, and
+amplifier enables remain suppressed for Bluetooth output. Without this flag,
+SDK behavior and the bus structure remain unchanged.
+
+The consumer owns command serialization, UART reception, mode timing, connection
+state, and preferences. INX implements these in `MetalioBluetoothAudio.cpp` using
+the [vendor protocol](https://github.com/CloudZao/Metalio-E-INK4-Plus/blob/main/docs/ble_chip-audio-protocol.en.md).
+Its Audio toggle switches between transmit mode 2 and local mode 1; it does not
+cut the shared radio supply. Removing a saved device removes the host's shortcut;
+the vendor does not specify a module bond-removal command.
+
+For automatic playback routing, INX confirms a connected peer before preserving
+transmit mode; otherwise it confirms local mode 1 before beginning the I2S
+stream. The playback task waits while a route changes. The optional bus retains
+the stream's amplifier request under a mutex; `boardRefreshAmplifier()` applies
+it after a mode acknowledgement without overwriting a concurrent stop request.
+This permits switching to the local speaker while preserving I2S ownership.

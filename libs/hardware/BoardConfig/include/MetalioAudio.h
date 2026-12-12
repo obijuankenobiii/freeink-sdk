@@ -5,6 +5,10 @@
 // writer may stream concurrently; end/powerDown must not race their own I/O.
 #include <BoardConfig.h>
 #include <HardwareSerial.h>
+#if defined(FREEINK_METALIO_BLUETOOTH_AUDIO) && FREEINK_METALIO_BLUETOOTH_AUDIO
+#include <atomic>
+#include <mutex>
+#endif
 #include <driver/i2s_std.h>
 #include <detail/MetalioPcm.h>
 
@@ -34,6 +38,15 @@ struct AudioBus {
   bool txEnabled = false;
   bool rxEnabled = false;
   HardwareSerial uart{AUDIO_UART};
+#if defined(FREEINK_METALIO_BLUETOOTH_AUDIO) && FREEINK_METALIO_BLUETOOTH_AUDIO
+  // A consumer controlling the external Bluetooth chip keeps UART alive across
+  // I2S lifetimes. Playback must preserve its selected output mode.
+  bool uartControlled = false;
+  std::atomic<bool> externalOutput{false};
+  std::atomic<bool> modeReady{false};
+  std::mutex amplifierMutex;
+  bool amplifierRequested = false;
+#endif
 };
 
 inline AudioBus& audioBus() {
@@ -49,7 +62,11 @@ inline void destroyAudioBus() {
   if (b.tx) i2s_del_channel(b.tx);
   if (b.rx) i2s_del_channel(b.rx);
   b.tx = b.rx = nullptr;
+#if defined(FREEINK_METALIO_BLUETOOTH_AUDIO) && FREEINK_METALIO_BLUETOOTH_AUDIO
+  if (!b.uartControlled) b.uart.end();
+#else
   b.uart.end();
+#endif
 }
 
 inline bool acquireAudio(const void* owner, bool input) {
@@ -58,6 +75,10 @@ inline bool acquireAudio(const void* owner, bool input) {
   if (slot) return slot == owner;
   if (!b.tx) {
     if (!boardAudioReady() || !boardSetAmplifier(false)) return false;
+#if defined(FREEINK_METALIO_BLUETOOTH_AUDIO) && FREEINK_METALIO_BLUETOOTH_AUDIO
+    if (b.uartControlled && !b.modeReady.load()) return false;
+    if (!b.uartControlled) {
+#endif
     // The documented local-speaker mode supplies the shared I2S clocks.
     b.uart.begin(115200, SERIAL_8N1, AUDIO_UART_RX, AUDIO_UART_TX);
     if (b.uart.print("AT+RX=2\r\n") != 9) { b.uart.end(); return false; }
@@ -66,6 +87,9 @@ inline bool acquireAudio(const void* owner, bool input) {
     if (b.uart.print("AT+MODE=1\r\n") != 11) { b.uart.end(); return false; }
     b.uart.flush();
 
+#if defined(FREEINK_METALIO_BLUETOOTH_AUDIO) && FREEINK_METALIO_BLUETOOTH_AUDIO
+    }
+#endif
     i2s_chan_config_t chan = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_0, I2S_ROLE_SLAVE);
     chan.auto_clear = true;
 #if FREEINK_DEVICE_METALIO_EINK4_PLUS
@@ -133,9 +157,31 @@ inline bool boardAudioReady() {
 #endif
 }
 
+#if defined(FREEINK_METALIO_BLUETOOTH_AUDIO) && FREEINK_METALIO_BLUETOOTH_AUDIO
+// Caller holds amplifierMutex. Route changes preserve the playback task's
+// amplifier request, and restore it only after local-mode acknowledgement.
+inline bool applyAmplifierLocked() {
+  auto& b = audioBus();
+  const bool localEnabled = b.amplifierRequested && !b.externalOutput.load() &&
+                            (!b.uartControlled || b.modeReady.load());
+  return freeink::metalioplus::setOutput(freeink::metalioplus::PIN_AMP_ENABLE, localEnabled);
+}
+inline bool boardRefreshAmplifier() {
+  std::lock_guard<std::mutex> lock(audioBus().amplifierMutex);
+  return applyAmplifierLocked();
+}
+#endif
+
 inline bool boardSetAmplifier(const bool enabled) {
 #if FREEINK_DEVICE_METALIO_EINK4_PLUS
+#if defined(FREEINK_METALIO_BLUETOOTH_AUDIO) && FREEINK_METALIO_BLUETOOTH_AUDIO
+  auto& b = audioBus();
+  std::lock_guard<std::mutex> lock(b.amplifierMutex);
+  b.amplifierRequested = enabled;
+  return applyAmplifierLocked();
+#else
   return freeink::metalioplus::setOutput(freeink::metalioplus::PIN_AMP_ENABLE, enabled);
+#endif
 #else
   return freeink::metalio::setAmplifier(enabled);
 #endif

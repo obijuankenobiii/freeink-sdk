@@ -161,6 +161,8 @@ python3 libs/display/FreeInkDisplay/test/host/run_uc8279c_a4.py
 python3 libs/display/FreeInkDisplay/test/host/run_uc8253_power.py
 python3 libs/display/FreeInkDisplay/test/host/run_picco.py
 python3 libs/display/FreeInkDisplay/test/host/run_e1001.py
+python3 libs/display/FreeInkDisplay/test/host/run_epdiy_handoff.py
+python3 libs/display/epdiy/test/host/test_fast_du_closure.py
 ```
 
 These compile production drivers against recording buses. The Pro suite also
@@ -171,6 +173,24 @@ SSD1677/SSD2677 drivers as a Picco and as a Sticky, including each board's
 bit-banged panel probe. The checks cover transfer
 sequences, grayscale uploads, refresh lifecycle, and power-state behavior for
 the drivers included in each harness.
+
+The EPDiy handoff suite runs the production fast/quality/sleep coordination
+against recording scan adapters under ASan/UBSan. It checks that consecutive
+fast draws add no separate clears or power cycles, DU and full-page AA retain
+actual history buffers, identical white frames are skipped, complete quality
+draws restore phase skipping, image windows include unchanged pixels only inside their bounds,
+and native 4-bit history is committed at its full size. These checks verify
+software sequencing and memory handling; panel retention still needs a device
+test on battery with the frontlight enabled.
+A full-screen HQ window must power down without a second GC16 pass; a partial
+window still receives the whole-panel sleep cleanup.
+The suite also checks manual refresh of the retained native AA frame, preserving
+all 4-bit levels. Incomplete native state must reject this path; the fallback
+resync then covers the combined AA pass before fast GL resumes.
+The fast DU closure suite checks all 256 transitions and the production phase
+trimmer: changed pixels receive 13 black or 14 white pulses, retained black
+receives four pulses, and retained white stays neutral. A neutral closing
+scan survives trimming. The independent short DU profile is unchanged.
 
 For the board-profile and display-probe regression test, follow the
 [XteinkDetect host instructions](../libs/hardware/XteinkDetect/test/host/README.md).

@@ -252,6 +252,52 @@ class CombinedGrayDriver : public BwOnlyDriver {
   }
 };
 
+#ifndef EINK_DISPLAY_SINGLE_BUFFER_MODE
+static void testCombinedAaManualDualBuffers() {
+  class RecordingDriver : public CombinedGrayDriver {
+   public:
+    Bytes staged, refreshed, previous;
+    void displayGrayscaleBase(EpdBus&, const uint8_t* fb, RefreshMode, bool) override {
+      staged.assign(fb, fb + geometry().bufferSize);
+    }
+    void displayGray(EpdBus&, const uint8_t*, bool, const unsigned char*, bool) override {}
+    void display(EpdBus&, const uint8_t* fb, const uint8_t* prev, RefreshMode, bool) override {
+      refreshed.assign(fb, fb + geometry().bufferSize);
+      assert(prev);
+      previous.assign(prev, prev + geometry().bufferSize);
+    }
+  } driver;
+  FreeInkDisplay display(1, 2, 3, 4, 5, 6);
+  display._driver = &driver;
+  display.begin();
+  const auto pageA = frame(31), pageB = frame(73), plane = frame(97);
+  const auto renderAa = [&](const Bytes& page) {
+    memcpy(display.getFrameBuffer(), page.data(), page.size());
+    display.displayGrayscaleBase(FreeInkDisplay::FAST_REFRESH);
+    assert(driver.staged == page);
+    memcpy(display.getFrameBuffer(), plane.data(), plane.size());
+    display.displayGrayBuffer(false);
+    display.cleanupGrayscaleBuffers(page.data());
+    assert(std::equal(page.begin(), page.end(), display.frameBufferActive));
+    assert(std::equal(page.begin(), page.end(), display.getFrameBuffer()));
+  };
+  renderAa(pageA);
+  // An idle/prepared page may occupy the inactive buffer before the button.
+  memcpy(display.getFrameBuffer(), pageB.data(), pageB.size());
+  assert(!display.refreshRetainedFrame()); // Other drivers return unsupported without changing buffer roles.
+  assert(std::equal(pageA.begin(), pageA.end(), display.frameBufferActive));
+  assert(std::equal(pageB.begin(), pageB.end(), display.getFrameBuffer()));
+  display.syncWriteBufferFromActive();
+  display.displayBuffer(FreeInkDisplay::HALF_REFRESH);
+  assert(driver.refreshed == pageA && driver.previous == pageA);
+  renderAa(pageA);  // Reader redraws current-page AA after manual refresh.
+  renderAa(pageB);  // Next page must become both host buffers' baseline.
+  display.syncWriteBufferFromActive();
+  assert(std::equal(pageB.begin(), pageB.end(), display.getFrameBuffer()));
+  display.releaseBuffers();
+}
+#endif
+
 static void testCapabilities() {
   FreeInkDisplay display(1, 2, 3, 4, 5, 6);
   assert(!display.grayscaleCapabilities().supported());
@@ -1268,6 +1314,9 @@ int main(int argc, char** argv) {
   }
   testAbsolutePipeline();
   testCapabilities();
+#ifndef EINK_DISPLAY_SINGLE_BUFFER_MODE
+  testCombinedAaManualDualBuffers();
+#endif
   testStream<Uc8179Driver>(true, 0);
   testStream<Uc8279X4Driver>(false, 120);
   testSsd();
