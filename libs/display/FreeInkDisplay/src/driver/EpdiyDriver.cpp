@@ -467,8 +467,15 @@ void asyncDrawTask(void*) {
 }  // namespace
 
 PanelGeometry EpdiyDriver::geometry() const {
-  const uint16_t w = BoardConfig::ACTIVE.displayWidth;
-  const uint16_t h = BoardConfig::ACTIVE.displayHeight;
+  // Metalio's EPDiy bus is fixed at 1216x684. Keep a valid geometry even if
+  // runtime board selection has not populated ACTIVE yet; a zero geometry
+  // makes the first Home redraw allocate a zero-sized framebuffer and panic.
+  uint16_t w = BoardConfig::ACTIVE.displayWidth;
+  uint16_t h = BoardConfig::ACTIVE.displayHeight;
+  if (!w || !h) {
+    w = 1216;
+    h = 684;
+  }
   const uint16_t wb = w / 8;
   return {w, h, wb, static_cast<uint32_t>(wb) * h};
 }
@@ -488,12 +495,24 @@ void EpdiyDriver::begin(EpdBus& bus) {
   epd_set_rotation(EPD_ROT_LANDSCAPE);
   my_waveform_init();
   g_hl = epd_hl_init(&MY_WAVEFORM);
+  // These staging planes live for the lifetime of the process and can retain
+  // the previous grayscale page across a driver reinitialization.  They are
+  // only inputs to the next grayscale pass, never a display baseline, so start
+  // them empty and keep old AA/image pixels out of the first page.
+  const uint32_t grayBytes = geometry().bufferSize;
+  if (g_lsb) memset(g_lsb, 0, grayBytes);
+  if (g_msb) memset(g_msb, 0, grayBytes);
   // Skip leading phases only when none of the selected transitions drive a pixel.
   epd_set_leading_skip(true);
   // The glass is not cleared here: the first frame drives every pixel (see
   // g_firstFrameAllPixels), and a pixel that stays white is driven through
   // black and back.
   epd_hl_set_all_white(&g_hl);
+  // epd_hl_set_all_white() initializes only EPDiy's front target.  The back
+  // differential baseline must be white too; otherwise a stale control from a
+  // previous retained frame can be treated as an old pixel on the first page.
+  const uint32_t panelBytes = static_cast<uint32_t>(epd_width() / 2) * epd_height();
+  if (g_hl.back_fb) memset(g_hl.back_fb, 0xFF, panelBytes);
   g_firstFrameAllPixels = true;
 
   // EPDiy's high-level update waits for the entire LCD_CAM waveform. Keep
@@ -658,6 +677,11 @@ void EpdiyDriver::cleanupGrayscaleBuffers(EpdBus& bus, const uint8_t* bw) {
   // front buffer. Preserve a failed-draw mismatch so the normal resync path
   // can handle it instead of claiming the glass is clean.
   if (!g_glassMatchesFront) g_resyncPending = true;
+  // The grayscale image has now been merged into EPDiy's retained front
+  // buffer.  Do not leave the source planes armed for the next B/W page.
+  const uint32_t grayBytes = geometry().bufferSize;
+  if (g_lsb) memset(g_lsb, 0, grayBytes);
+  if (g_msb) memset(g_msb, 0, grayBytes);
 }
 
 bool EpdiyDriver::displayGrayBufferWindow(EpdBus& bus, const uint8_t* fb, bool turnOff,

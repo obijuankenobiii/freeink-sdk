@@ -289,7 +289,21 @@ void FreeInkDisplay::begin() {
     _bus.begin(pins, _driver->spiHz(), _driver->busyPolarity(), _driver->spiMiso(), _driver->coCs());
   }
 
-  const PanelGeometry geom = _driver->geometry();
+  PanelGeometry geom = _driver->geometry();
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+  // The Metalio EPDiy profile is fixed at 1216x684.  If a stale/partially
+  // initialized BoardProfile reaches this point, never expose a zero-sized
+  // framebuffer to the renderer (the first Home redraw then faults in the
+  // renderer).  Keep this fallback at the facade boundary as well as in the
+  // driver so the public runtime dimensions and the allocation agree.
+  if (_driver->controllerName() && strcmp(_driver->controllerName(), "EPDiy") == 0 &&
+      (!geom.width || !geom.height || !geom.bufferSize)) {
+    geom.width = 1216;
+    geom.height = 684;
+    geom.widthBytes = geom.width / 8;
+    geom.bufferSize = static_cast<uint32_t>(geom.widthBytes) * geom.height;
+  }
+#endif
   displayWidth = geom.width;
   displayHeight = geom.height;
   displayWidthBytes = geom.widthBytes;
