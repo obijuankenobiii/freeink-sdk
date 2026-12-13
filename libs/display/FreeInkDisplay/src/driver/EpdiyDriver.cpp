@@ -69,7 +69,7 @@ volatile bool g_asyncInFlight = false;
 // Keep the rails on only briefly after a frame. This preserves quick adjacent
 // updates while preventing a completed HQ waveform from drifting gray while
 // VCOM remains powered at idle.
-constexpr uint64_t kPowerHoldUs = 150 * 1000;
+constexpr uint64_t kPowerHoldUs = 1000 * 1000;
 
 void powerOffLocked() {
   if (g_powerOffTimer) esp_timer_stop(g_powerOffTimer);
@@ -244,6 +244,8 @@ bool prepareFrame(const uint8_t* fb, RefreshMode mode, Draw& how, uint32_t& chan
   }
   if (g_firstFrameAllPixels || resyncNow || g_forceNextFrameFull) {
     how = Draw::Gc16All;
+  } else if (mode == RefreshMode::Half) {
+    how = Draw::Gc16Reinforced;
   } else if (mode == RefreshMode::Fast && changed == 0 && g_glassMatchesFront) {
     return false;  // nothing to drive; skip the TPS65185 power-up
   }
@@ -435,8 +437,8 @@ void drawFront(Draw how, const uint32_t changedGroups = 0xFFFFFFFFu, const EpdRe
     g_builtinInk = how == Draw::FastDu || how == Draw::Gc16All || how == Draw::Gc16Reinforced ||
                    how == Draw::Gc16ReinforcedDiff;
   }
-  // Only settle the panel after grayscale/HQ waveforms. Do not add a power
-  // cycle to normal FAST page turns.
+  // Sleep owns the explicit power-down boundary; normal book frames keep the
+  // pre-commit rail timing.
   if (g_deepInk || how == Draw::Gray8Gl || how == Draw::Gc16QualityWindow) {
     esp_timer_start_once(g_powerOffTimer, kPowerHoldUs);
   }
@@ -616,7 +618,6 @@ void EpdiyDriver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, cons
   (void)fb;
   (void)turnOff;
   (void)lut;
-  (void)factoryMode;
   if (!g_started) return;
   const bool grey = overlayGrayArea(0, 0, geometry().width, geometry().height,
                                     factoryMode ? kHighQualityGrayLight : kGrayLight);
@@ -629,7 +630,7 @@ void EpdiyDriver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, cons
   // by the native 16-level image path.  Previously this flag only changed the
   // overlay tone while the refresh still used GL16, so book images flashed with
   // the fast waveform even when Ultra requested quality.
-  Draw how = factoryMode ? Draw::Gc16All : (grey ? Draw::Gray8Gl : Draw::Gc16Reinforced);
+  Draw how = factoryMode ? Draw::Gc16All : Draw::Gc16Reinforced;
   if (g_basePending) {
     if (g_baseMode != RefreshMode::Fast || g_firstFrameAllPixels || g_resyncPending || g_forceNextFrameFull) {
       how = Draw::Gc16All;
@@ -678,11 +679,11 @@ bool EpdiyDriver::displayGrayBufferWindow(EpdBus& bus, const uint8_t* fb, bool t
   // that made High images lose their light gray tones.
   if (!overlayGrayArea(x, y, w, h, kHighQualityGrayLight)) return false;
   if (factoryMode) {
-    // Use the full-quality GC16 waveform, but keep EPDiy's area update so the
-    // surrounding page does not flash through a full-panel black cycle.
+    // Keep the same windowed reinforced waveform as the normal High path;
+    // the custom quality-window dirty-line mask produces white bands.
     const EpdRect area = {static_cast<int16_t>(x), static_cast<int16_t>(y), static_cast<int16_t>(w),
                           static_cast<int16_t>(h)};
-    drawFront(Draw::Gc16QualityWindow, 0xFFFFFFFFu, &area);
+    drawFront(Draw::Gc16Reinforced, 0xFFFFFFFFu, &area);
     return g_glassMatchesFront;
   }
   const EpdRect area = {static_cast<int16_t>(x), static_cast<int16_t>(y), static_cast<int16_t>(w),
@@ -690,7 +691,9 @@ bool EpdiyDriver::displayGrayBufferWindow(EpdBus& bus, const uint8_t* fb, bool t
   // EPDiy's area update compares and copies only this rectangle while its
   // waveform masks unchanged pixels.  This preserves the existing image
   // outside the high-quality image region.
-  drawFront(Draw::Gray8Gl, 0xFFFFFFFFu, &area);
+  // Use the pre-dd8fb24f reinforced waveform, constrained to the image
+  // rectangle so the surrounding book text does not flash.
+  drawFront(Draw::Gc16Reinforced, 0xFFFFFFFFu, &area);
   return g_glassMatchesFront;
 }
 
@@ -851,23 +854,13 @@ bool EpdiyDriver::displayGray16ImageWindow(EpdBus& bus, const uint8_t* levels, b
 
   g_basePending = false;
   Draw how = g_tuned ? (fast ? Draw::Tuned : Draw::TunedClean)
-                     : (fast ? Draw::Gc16Reinforced : Draw::Gc16QualityWindow);
+                     : Draw::Gc16Reinforced;
   // Native Ultra is still a windowed update.  Use the clean quality waveform
   // only inside the mapped image rectangle; submitting Draw::Gc16All here
   // refreshed the entire page and made the image appear at the wrong origin.
   const EpdRect area = {static_cast<int16_t>(x), static_cast<int16_t>(y), static_cast<int16_t>(w),
                         static_cast<int16_t>(h)};
   drawFront(how, 0xFFFFFFFFu, &area);
-  if (!fast && g_glassMatchesFront && g_hl.front_fb && g_hl.back_fb) {
-    // Commit the complete displayed frame before the next shared refresh.
-    // epd_hl_update_area() only copies rows marked dirty by its difference
-    // pass; leaving any stale row in the EPDiy baseline brings back gray/white
-    // ghosting after the HQ waveform.
-    const uint32_t bytes = geometry().bufferSize * 4;  // Native history is 4-bpp.
-    memcpy(g_hl.back_fb, g_hl.front_fb, bytes);
-    INX_SERIAL.printf("[%lu] [METALIO_PLUS][HQ-WINDOW] baseline committed bytes=%u\n",
-                      millis(), static_cast<unsigned>(bytes));
-  }
   return g_glassMatchesFront;
 }
 
