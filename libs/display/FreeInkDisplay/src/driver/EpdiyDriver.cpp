@@ -208,6 +208,7 @@ enum class Draw : uint8_t {
   Gc16ReinforcedDiff,  // trimmed GC16 waveform on changed pixels
   Gc16QualityWindow,  // full-quality GC16 waveform restricted to an image window
   Gc16All,      // every pixel, unchanged ones included: each is driven through black and back
+  Gc16Half,     // stock Half refresh: full GC16 conditioning, isolated from trimmed paths
   Tuned,        // calibration table: changed pixels cleared to white, then driven to their level
   TunedClean,   // one black/white clear cycle, then every pixel from white with the calibration table
   TunedCleanFromFront,  // one black/white clear cycle, then every pixel from white, except that a pixel
@@ -245,7 +246,10 @@ bool prepareFrame(const uint8_t* fb, RefreshMode mode, Draw& how, uint32_t& chan
   if (g_firstFrameAllPixels || resyncNow || g_forceNextFrameFull) {
     how = Draw::Gc16All;
   } else if (mode == RefreshMode::Half) {
-    how = Draw::Gc16Reinforced;
+    // Metalio's vendor Half mode is a full GC16 conditioning pass. Do not use
+    // the trimmed reader waveform here: its shorter endpoint drive can leave
+    // charge that reappears as stale UI after the panel idles.
+    how = Draw::Gc16Half;
   } else if (mode == RefreshMode::Fast && changed == 0 && g_glassMatchesFront) {
     return false;  // nothing to drive; skip the TPS65185 power-up
   }
@@ -321,7 +325,7 @@ void drawFront(Draw how, const uint32_t changedGroups = 0xFFFFFFFFu, const EpdRe
     waveform = my_waveform_tuned();
 #endif
   epd_hl_waveform(&g_hl, waveform);
-  const bool completeQuality = how == Draw::Gc16All || how == Draw::Gc16QualityWindow ||
+  const bool completeQuality = how == Draw::Gc16All || how == Draw::Gc16Half || how == Draw::Gc16QualityWindow ||
                                how == Draw::Tuned || how == Draw::TunedClean || how == Draw::TunedCleanFromFront;
   const bool phaseSkipping = epd_get_leading_skip();
   if (completeQuality) epd_set_leading_skip(false);
@@ -354,6 +358,10 @@ void drawFront(Draw how, const uint32_t changedGroups = 0xFFFFFFFFu, const EpdRe
         if (updateArea) return epd_hl_update_area(&g_hl, MODE_GC16, temperature, *updateArea);
         return fast ? epd_hl_update_screen_full(&g_hl, MODE_GC16, temperature)
                     : epd_hl_update_screen(&g_hl, MODE_GC16, temperature);
+      case Draw::Gc16Half:
+        // Stock Half is deliberately full GC16: every pixel, including
+        // unchanged white/black pixels, receives complete conditioning.
+        return epd_hl_update_screen_full(&g_hl, MODE_GC16, temperature);
       case Draw::Gc16ReinforcedDiff:
         return updateArea ? epd_hl_update_area(&g_hl, MODE_GC16, temperature, *updateArea)
                           : epd_hl_update_screen(&g_hl, MODE_GC16, temperature);
@@ -395,7 +403,7 @@ void drawFront(Draw how, const uint32_t changedGroups = 0xFFFFFFFFu, const EpdRe
   // Keep the rails powered between normal frames.  deepSleep() owns the
   // explicit power-down so normal page turns do not pay the TPS65185 startup.
   static const char* const kDrawNames[] = {"DU fast", "GL16 gray8", "GC16 reinforced", "GC16 reinforced diff",
-                                           "GC16 quality window", "GC16 all",
+                                           "GC16 quality window", "GC16 all", "GC16 half",
                                            "tuned", "tuned clean", "tuned clean from front"};
   const int64_t endUs = esp_timer_get_time();
   int phaseAverageUs = 0;
@@ -433,15 +441,17 @@ void drawFront(Draw how, const uint32_t changedGroups = 0xFFFFFFFFu, const EpdRe
     const bool fullQualityWindow = how == Draw::Gc16QualityWindow &&
         (!updateArea || (updateArea->x == 0 && updateArea->y == 0 &&
                          updateArea->width == epd_width() && updateArea->height == epd_height()));
-    g_deepInk = how == Draw::Gc16All || fullQualityWindow;
-    g_builtinInk = how == Draw::FastDu || how == Draw::Gc16All || how == Draw::Gc16Reinforced ||
+    g_deepInk = how == Draw::Gc16All || how == Draw::Gc16Half || fullQualityWindow;
+    g_builtinInk = how == Draw::FastDu || how == Draw::Gc16All || how == Draw::Gc16Half || how == Draw::Gc16Reinforced ||
                    how == Draw::Gc16ReinforcedDiff;
   }
   // Sleep owns the explicit power-down boundary; normal book frames keep the
   // pre-commit rail timing.
-  if (g_deepInk || how == Draw::Gray8Gl || how == Draw::Gc16QualityWindow) {
-    esp_timer_start_once(g_powerOffTimer, kPowerHoldUs);
-  }
+  // Keep TPS65185/VCOM powered while the device is awake. Dropping the rails
+  // after a completed waveform lets older ink charge reappear a few seconds
+  // later (the next frame then shows an unnecessary 85 ms power-up). The
+  // actual sleep path owns powerOffLocked(), so normal refreshes never enter
+  // this delayed shutdown path.
   if (err != EPD_DRAW_SUCCESS) LOG_ERR(TAG, "EPDiy update failed: 0x%x", static_cast<unsigned>(err));
   xSemaphoreGive(g_powerLock);
 }
