@@ -45,6 +45,10 @@ class SDCardManager {
 
   SDCardManager();
   bool begin();
+  // Select a conservative transfer clock for unreliable/slow cards. The
+  // choice is applied on the next mount (and immediately on SPI cards).
+  void setSlowWriteMode(bool enabled);
+  bool slowWriteMode() const { return slowWriteMode_; }
   StartupError startupError() const { return startupError_; }
   bool ready() const;
   // Returns the total card capacity in bytes. Cached at begin(); 0 if not mounted.
@@ -142,6 +146,7 @@ class SDCardManager {
   static SDCardManager instance;
 
   bool initialized = false;
+  bool slowWriteMode_ = false;
   StartupError startupError_ = StartupError::Unknown;
   PowerHook _powerHook = nullptr;
 

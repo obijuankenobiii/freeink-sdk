@@ -175,9 +175,15 @@ void boardPowerOff(epd_ctrl_state_t* state) {
   tpsVcomCtrl = false;
   tpsPwrup = false;
   boardSetCtrl(state, &mask);
-  delay(1);
+  // Vendor sleep sequence (manual 8.4): PWRUP/VCOM low must settle before
+  // WAKEUP is released.  The previous 1 ms gap allowed the panel rails and
+  // LCD bus to enter sleep while the glass was still driven.
+  delay(50);
   tpsWakeup = false;
   boardSetCtrl(state, &mask);
+  // Do not park the bus or enter MCU light sleep until TPS65185 has completed
+  // its shutdown interval.  The vendor uses >=120 ms here.
+  delay(120);
   tpsOk = false;
 }
 

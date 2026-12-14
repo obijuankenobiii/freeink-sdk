@@ -19,6 +19,20 @@
 
 SDCardManager SDCardManager::instance;
 
+namespace freeink {
+bool sdSlowWriteMode() { return SDCardManager::getInstance().slowWriteMode(); }
+}
+
+void SDCardManager::setSlowWriteMode(const bool enabled) {
+  slowWriteMode_ = enabled;
+#if !FREEINK_SD_SDMMC
+  if (initialized && sd.card()) {
+    sd.card()->spiSetSckSpeed(enabled ? 8000000UL : 40000000UL);
+  }
+#endif
+  if (Serial) Serial.printf("[%lu] [SD] slow write mode=%d\n", millis(), enabled ? 1 : 0);
+}
+
 #if FREEINK_SD_SDMMC
 SDCardManager::SDCardManager() {}
 
@@ -170,7 +184,8 @@ bool SDCardManager::begin() {
                              ? BoardConfig::ACTIVE.sd.mosi
                              : (BoardConfig::ACTIVE.sd.separateSpi ? -1 : BoardConfig::ACTIVE.display.mosi);
   const int8_t SD_MISO = BoardConfig::ACTIVE.sd.miso;
-  const uint32_t SPI_FQ = BoardConfig::ACTIVE.sd.spiHz != 0 ? BoardConfig::ACTIVE.sd.spiHz : 40000000;
+  const uint32_t SPI_FQ = slowWriteMode_ ? 8000000 :
+                          (BoardConfig::ACTIVE.sd.spiHz != 0 ? BoardConfig::ACTIVE.sd.spiHz : 40000000);
 
   if (_powerHook) _powerHook();  // board brings up its SD rail (e.g. PMIC) if needed
 
