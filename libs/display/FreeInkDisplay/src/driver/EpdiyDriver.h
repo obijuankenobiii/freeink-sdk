@@ -84,6 +84,8 @@ class EpdiyDriver : public PanelDriver {
   // The next frame drives every pixel with GC16 (as Half).
   void requestResync(uint8_t settlePasses) override;
   void skipInitialResync() override;
+  void setTextAaAnimation(uint8_t mode, bool reverse = false) override;
+  void setTextAaAnimationSpeed(uint8_t speed) override;
 };
 
 PanelDriver& epdiyDriver();

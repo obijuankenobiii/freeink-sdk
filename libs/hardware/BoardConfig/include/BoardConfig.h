@@ -389,7 +389,8 @@
 // Sticky has a PDM mic but no output codec. The Microphone lib compiles its
 // capture path only when this is set; otherwise it links stub bodies.
 #ifndef FREEINK_CAP_MIC
-#define FREEINK_CAP_MIC (FREEINK_DEVICE_STICKY || FREEINK_DEVICE_PAPERMONO || FREEINK_DEVICE_METALIO_EINK4)
+#define FREEINK_CAP_MIC (FREEINK_DEVICE_STICKY || FREEINK_DEVICE_PAPERMONO || FREEINK_DEVICE_METALIO_EINK4 || \
+                        FREEINK_DEVICE_METALIO_EINK4_PLUS)
 #endif
 // On-board I2C sensors. Each lib (Rtc / EnvironmentSensor / Imu) compiles its
 // I2C driver only when its flag is set; otherwise it links stub bodies.
@@ -1136,7 +1137,7 @@ constexpr BoardProfile XTEINK_X3 = {
     NO_FLIP,
     NO_SDMMC,
     {20, 0, 400000, 0x55, 0, 0, GaugeType::Bq27220, 650},  // BQ27220 fuel gauge (0x55) on SDA20/SCL0, 650 mAh cell; no charger IC
-    NO_MIC,
+    {MicInput::MetalioModule, 42, 43, PIN_UNASSIGNED, true},
     {20, 0, 400000, 0x68, 0, 0x6B, 0, RtcType::Ds3231, ImuType::Qmi8658}};
 
 // --- Xteink X3 (UC8279d run) — ESP32-C3, UC8279d (792x528) -------------------
@@ -1616,10 +1617,9 @@ constexpr BoardProfile EEGO_A4 = {
     {42, 45, 21, 14, 13, 41, 6},
     20000000,
     // SD power enable: set at runtime (GPIO6, active-low) on units with the CW2015.
-    // The EEGO card is on the dedicated HSPI bus. Use the same 40 MHz
-    // transaction rate as the shared SD manager default; the old 20 MHz
-    // profile made large TTF reads dominate reader entry.
-    {39, 40, 38, 47, PIN_UNASSIGNED, true, 40000000},
+    // The EEGO card is on the dedicated HSPI bus. Keep the validated 20 MHz
+    // transaction rate for reliable reads on the dedicated wiring.
+    {39, 40, 38, 47, PIN_UNASSIGNED, true, 20000000},
     // UP DOWN POWER. Power is active-HIGH (press drives 3V3) with a weak
     // external pull-down; INPUT_PULLDOWN required (InputManager honors the
     // polarity for pinMode). An internal pull-up leaves the pin mid-rail and
@@ -1961,7 +1961,7 @@ constexpr BoardProfile METALIO_EINK4_PLUS = {
     // BQ27220 gauge (0x55) on the shared bus SDA0/SCL1. The CX25601N charger (0x6B)
     // is read for charge and USB-input status only; its setup is left as the hardware has it.
     {0, 1, 400000, 0x55, 0x6B, 0, GaugeType::Bq27220, 0, ChargerType::Cx25601n},
-    NO_MIC,
+    {MicInput::MetalioModule, 42, 43, PIN_UNASSIGNED, true},
     // PCF8563 RTC (0x51) and SC7A20H accelerometer (0x19) on the shared bus.
     {0, 1, 400000, 0x51, 0, 0x19, 0, RtcType::Pcf8563, ImuType::Sc7a20h},
     1.5f,  // uiScale: slightly smaller controls on the 4.7" 1216x684 panel

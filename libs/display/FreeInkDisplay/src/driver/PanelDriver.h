@@ -281,6 +281,13 @@ class PanelDriver {
   // True asks overlay passes for every gray level the masks carry, where a
   // driver otherwise renders them with fewer levels in less time.
   virtual void setOverlayFullTone(bool fullTone) { (void)fullTone; }
+  // Metalio text-AA waveform selection. Drivers that do not expose the
+  // dedicated AA waveform keep their existing behavior.
+  virtual void setTextAaAnimation(uint8_t mode, bool reverse = false) {
+    (void)mode;
+    (void)reverse;
+  }
+  virtual void setTextAaAnimationSpeed(uint8_t speed) { (void)speed; }
   // One-shot host work to run while a page-turn waveform drives the panel,
   // when the CPU would otherwise only poll BUSY. The hook lasts for exactly one
   // display call: set it right before display() or displayGray(); a driver

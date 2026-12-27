@@ -2,10 +2,6 @@
 
 #if FREEINK_SD_SDMMC
 
-namespace freeink {
-bool sdSlowWriteMode();
-}
-
 #include <Arduino.h>
 #include <stdlib.h>
 #include <string.h>
@@ -55,7 +51,7 @@ bool SdmmcBlockDevice::begin(const BoardConfig::SdmmcPins& pins) {
   // only, and the data clock at 40 MHz. The read timeouts we chased earlier were a
   // mount-sequencing problem, not a clock-margin one — see the retry loop below.
   sdmmc_host_t host = SDMMC_HOST_DEFAULT();
-  host.max_freq_khz = freeink::sdSlowWriteMode() ? SDMMC_FREQ_DEFAULT : SDMMC_FREQ_HIGHSPEED;
+  host.max_freq_khz = SDMMC_FREQ_HIGHSPEED;
 
   // Slot pin map. The ESP32-S3 routes SDMMC through the GPIO matrix, so the data
   // and clock/command lines are assignable (unlike the classic ESP32's fixed slot).
@@ -172,8 +168,12 @@ bool SdmmcBlockDevice::readSectors(Sector_t sector, uint8_t* dst, size_t ns) {
   while (ns > 0) {
     const size_t count = ns > kMaxTransferSectors ? kMaxTransferSectors : ns;
     const size_t bytes = count * kSectorSize;
-    if (sdmmc_read_sectors(static_cast<sdmmc_card_t*>(_card), _dmaBuffer, sector, count) != ESP_OK) {
+    const esp_err_t result = sdmmc_read_sectors(static_cast<sdmmc_card_t*>(_card), _dmaBuffer, sector, count);
+    if (result != ESP_OK) {
       _readError = true;
+      if (Serial) Serial.printf("[%lu] [SDMMC][READ-FAIL] lba=%lu sectors=%u err=%s(0x%x)\n", millis(),
+                                static_cast<unsigned long>(sector), static_cast<unsigned>(count),
+                                esp_err_to_name(result), static_cast<unsigned>(result));
       return false;
     }
     memcpy(dst, _dmaBuffer, bytes);
@@ -190,7 +190,13 @@ bool SdmmcBlockDevice::writeSectors(Sector_t sector, const uint8_t* src, size_t 
     const size_t count = ns > kMaxTransferSectors ? kMaxTransferSectors : ns;
     const size_t bytes = count * kSectorSize;
     memcpy(_dmaBuffer, src, bytes);
-    if (sdmmc_write_sectors(static_cast<sdmmc_card_t*>(_card), _dmaBuffer, sector, count) != ESP_OK) return false;
+    const esp_err_t result = sdmmc_write_sectors(static_cast<sdmmc_card_t*>(_card), _dmaBuffer, sector, count);
+    if (result != ESP_OK) {
+      if (Serial) Serial.printf("[%lu] [SDMMC][WRITE-FAIL] lba=%lu sectors=%u err=%s(0x%x)\n", millis(),
+                                static_cast<unsigned long>(sector), static_cast<unsigned>(count),
+                                esp_err_to_name(result), static_cast<unsigned>(result));
+      return false;
+    }
     sector += count;
     src += bytes;
     ns -= count;

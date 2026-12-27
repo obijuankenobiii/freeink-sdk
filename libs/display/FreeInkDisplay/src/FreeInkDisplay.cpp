@@ -1357,6 +1357,14 @@ void FreeInkDisplay::setOverlayFullTone(const bool fullTone) {
   if (_driver) _driver->setOverlayFullTone(fullTone);
 }
 
+void FreeInkDisplay::setTextAaAnimation(const uint8_t mode, const bool reverse) {
+  if (_driver) _driver->setTextAaAnimation(mode, reverse);
+}
+
+void FreeInkDisplay::setTextAaAnimationSpeed(const uint8_t speed) {
+  if (_driver) _driver->setTextAaAnimationSpeed(speed);
+}
+
 void FreeInkDisplay::setRefreshIdleHook(void (*hook)(void* ctx), void* ctx) {
   if (_driver) _driver->setRefreshIdleHook(hook, ctx);
 }

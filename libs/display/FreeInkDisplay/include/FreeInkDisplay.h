@@ -326,6 +326,10 @@ class FreeInkDisplay {
   void setReaderRefresh(bool reading);
   // True asks overlay passes for every gray level (see PanelDriver::setOverlayFullTone).
   void setOverlayFullTone(bool fullTone);
+  // Select the dedicated text-AA waveform where the active driver supports it.
+  // Other panels ignore this hint.
+  void setTextAaAnimation(uint8_t mode, bool reverse = false);
+  void setTextAaAnimationSpeed(uint8_t speed);
   // One-shot work to run while the next display call's page-turn waveform
   // drives the panel; it lasts for that one call. It must not touch the
   // display or write its frame buffer, and runs with the caller's locks held

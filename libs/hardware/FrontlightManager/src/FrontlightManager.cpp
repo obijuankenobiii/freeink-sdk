@@ -41,6 +41,10 @@
 #endif
 
 namespace {
+#if FREEINK_DEVICE_EEGO_A4
+constexpr uint8_t EEGO_A4_FRONTLIGHT_CURRENT_CODE = 0x0c;
+#endif
+
 constexpr uint32_t maxDuty(uint8_t bits) { return (1u << bits) - 1u; }
 
 // Perception-weighted percent -> duty, gamma 1.6554: 16-bit fixed-point table
@@ -355,8 +359,8 @@ bool FrontlightManager::configureLm3630a() {
   bool ok = lm3630aWrite(0x50, 0x03);
   ok = lm3630aUpdate(0x01, 0x07, 0x00) && ok;
   ok = lm3630aWrite(0x02, 0x38) && ok;
-  ok = lm3630aUpdate(0x05, 0x1f, 0x10) && ok;
-  ok = lm3630aUpdate(0x06, 0x1f, 0x10) && ok;
+  ok = lm3630aUpdate(0x05, 0x1f, EEGO_A4_FRONTLIGHT_CURRENT_CODE) && ok;
+  ok = lm3630aUpdate(0x06, 0x1f, EEGO_A4_FRONTLIGHT_CURRENT_CODE) && ok;
   ok = lm3630aUpdate(0x00, 0x14, 0x00) && ok;
   ok = lm3630aUpdate(0x00, 0x0b, 0x00) && ok;
   delay(2);

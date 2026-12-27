@@ -1,5 +1,6 @@
 #include "Uc8279cA4Driver.h"
 
+#include <Arduino.h>
 #include <BoardConfig.h>
 #include <esp_heap_caps.h>
 
@@ -30,6 +31,7 @@ constexpr uint8_t CMD_TCON = 0xe1;
 constexpr uint16_t CONTROLLER_HEIGHT = 600;
 constexpr uint16_t PADDING_ROWS = 48;
 static_assert(CONTROLLER_HEIGHT - PADDING_ROWS == 552, "EEGO A4 framebuffer/padding mismatch");
+constexpr bool kEegoA4DisplayTrace = true;
 }  // namespace
 
 Uc8279cA4Driver::Uc8279cA4Driver()
@@ -163,6 +165,7 @@ void Uc8279cA4Driver::loadGrayLut(EpdBus& bus) {
 }
 
 void Uc8279cA4Driver::writeFrame(EpdBus& bus, const uint8_t command, const uint8_t* fb, const bool invert) {
+  const uint32_t start = micros();
   uint8_t white[96];
   memset(white, 0xff, sizeof(white));
   uint8_t rowBuf[96];
@@ -179,6 +182,11 @@ void Uc8279cA4Driver::writeFrame(EpdBus& bus, const uint8_t command, const uint8
   for (uint16_t y = 0; y < PADDING_ROWS; ++y) {
     txn.writeBytes(white, _widthBytes);
   }
+  if (kEegoA4DisplayTrace) {
+    Serial.printf("[%lu] [EEGO_A4][DISPLAY] plane cmd=0x%02x invert=%d bytes=%lu elapsed=%luus\n", millis(), command,
+                  invert ? 1 : 0, static_cast<unsigned long>(static_cast<uint32_t>(_widthBytes) * CONTROLLER_HEIGHT),
+                  static_cast<unsigned long>(micros() - start));
+  }
 }
 
 void Uc8279cA4Driver::fillControllerRam(EpdBus& bus, const uint8_t command, const uint8_t fill) {
@@ -187,6 +195,7 @@ void Uc8279cA4Driver::fillControllerRam(EpdBus& bus, const uint8_t command, cons
 
 void Uc8279cA4Driver::refresh(EpdBus& bus, const uint8_t* bwBaseline, const bool runIdleHook,
                               const bool waitForCompletion) {
+  const uint32_t start = micros();
   ensurePowerOn(bus);
   bus.cmd(CMD_DISPLAY_REFRESH);
   if (!waitForCompletion) {
@@ -194,6 +203,10 @@ void Uc8279cA4Driver::refresh(EpdBus& bus, const uint8_t* bwBaseline, const bool
     // waveform and writes the differential baseline after the controller is
     // no longer reading its RAM.
     _pendingRefresh = true;
+    if (kEegoA4DisplayTrace) {
+      Serial.printf("[%lu] [EEGO_A4][DISPLAY] refresh-trigger async baseline=%d elapsed=%luus\n", millis(),
+                    bwBaseline ? 1 : 0, static_cast<unsigned long>(micros() - start));
+    }
     return;
   }
   bool refreshDone = false;
@@ -219,6 +232,10 @@ void Uc8279cA4Driver::refresh(EpdBus& bus, const uint8_t* bwBaseline, const bool
   _lastRefreshMs = millis();
   // The next differential update diffs against this baseline.
   if (bwBaseline) writeFrame(bus, CMD_DTM1, bwBaseline);
+  if (kEegoA4DisplayTrace) {
+    Serial.printf("[%lu] [EEGO_A4][DISPLAY] refresh-complete baseline=%d elapsed=%luus\n", millis(),
+                  bwBaseline ? 1 : 0, static_cast<unsigned long>(micros() - start));
+  }
   // Stock V1.0.3 boots with panel power hold on and leaves the rails up after
   // every refresh; only its lockscreen paint and deep sleep power off. Here
   // hardwareReset(), the four-gray paint and deepSleep() power a held panel off.
@@ -243,17 +260,27 @@ void Uc8279cA4Driver::display(EpdBus& bus, const uint8_t* fb, const uint8_t* pre
 
 bool Uc8279cA4Driver::displayStart(EpdBus& bus, const uint8_t* fb, const uint8_t* prev,
                                    const RefreshMode mode, const bool turnOff) {
+  const uint32_t start = micros();
+  if (kEegoA4DisplayTrace) {
+    Serial.printf("[%lu] [EEGO_A4][DISPLAY] start mode=%d prev=%d turnOff=%d first=%d\n", millis(), static_cast<int>(mode),
+                  prev ? 1 : 0, turnOff ? 1 : 0, _firstRefreshPending ? 1 : 0);
+  }
   (void)prev;
   (void)turnOff;  // the panel stays powered after refresh(), as on stock
   _overlayPass = true;  // a B/W paint ends an announced absolute pass
   displayBw(bus, fb, mode, /*waitForCompletion=*/false);
   // A B/W refresh never runs the idle hook; it must not outlive this call.
   clearIdleHook();
+  if (kEegoA4DisplayTrace) {
+    Serial.printf("[%lu] [EEGO_A4][DISPLAY] start-return pending=%d elapsed=%luus\n", millis(), _pendingRefresh ? 1 : 0,
+                  static_cast<unsigned long>(micros() - start));
+  }
   return _pendingRefresh;
 }
 
 void Uc8279cA4Driver::displayFinish(EpdBus& bus, const uint8_t* fb) {
   if (!_pendingRefresh) return;
+  const uint32_t start = micros();
   bus.waitBusy(" A4 refresh");
   _pendingRefresh = false;
   _lastRefreshMs = millis();
@@ -261,10 +288,15 @@ void Uc8279cA4Driver::displayFinish(EpdBus& bus, const uint8_t* fb) {
   // after BUSY completes because the panel reads controller RAM throughout
   // the waveform.
   if (fb) writeFrame(bus, CMD_DTM1, fb);
+  if (kEegoA4DisplayTrace) {
+    Serial.printf("[%lu] [EEGO_A4][DISPLAY] finish baseline=%d elapsed=%luus\n", millis(), fb ? 1 : 0,
+                  static_cast<unsigned long>(micros() - start));
+  }
 }
 
 void Uc8279cA4Driver::displayBw(EpdBus& bus, const uint8_t* fb, const RefreshMode mode,
                                 const bool waitForCompletion) {
+  const uint32_t start = micros();
   // The Gray3 history, while valid, is what the panel shows.
   const bool afterGray3 = _gray3HistoryValid && _gray3Code;
   // Any B/W refresh replaces what a Gray3 transition would start from.
@@ -282,6 +314,11 @@ void Uc8279cA4Driver::displayBw(EpdBus& bus, const uint8_t* fb, const RefreshMod
   const bool pageAfterUi = _readerRefresh && _uiShown;
   _uiShown = !_readerRefresh;
   const bool fast = mode == RefreshMode::Fast && !_firstRefreshPending;
+  if (kEegoA4DisplayTrace) {
+    Serial.printf("[%lu] [EEGO_A4][DISPLAY] bw mode=%d fast=%d first=%d afterGray3=%d wait=%d\n", millis(),
+                  static_cast<int>(mode), fast ? 1 : 0, _firstRefreshPending ? 1 : 0, afterGray3 ? 1 : 0,
+                  waitForCompletion ? 1 : 0);
+  }
   const uint8_t interval = fast ? 0xd7 : 0x97;
   bus.cmdData(CMD_VCOM_DATA_INTERVAL, &interval, 1);
   if (fast) {
@@ -326,6 +363,10 @@ void Uc8279cA4Driver::displayBw(EpdBus& bus, const uint8_t* fb, const RefreshMod
   if (!_grayBase) _grayBase = allocateGrayBuffer();
   if (_grayBase && _grayBase != fb) memcpy(_grayBase, fb, static_cast<size_t>(_widthBytes) * _height);
   _redriveAfterGray = false;
+  if (kEegoA4DisplayTrace) {
+    Serial.printf("[%lu] [EEGO_A4][DISPLAY] bw-complete mode=%d elapsed=%luus\n", millis(), static_cast<int>(mode),
+                  static_cast<unsigned long>(micros() - start));
+  }
 }
 
 uint8_t* Uc8279cA4Driver::allocateGrayBuffer() {
@@ -661,11 +702,8 @@ void Uc8279cA4Driver::displayGray(EpdBus& bus, const uint8_t* fb, const bool tur
   ensurePowerOn(bus);
   bus.cmd(CMD_DISPLAY_REFRESH);
   bus.waitBusy(" A4 refresh");
-  // Stock re-seeds the old plane white before powering off.
-  fillControllerRam(bus, CMD_DTM1, 0xff);
-  bus.cmd(CMD_POWER_OFF);
-  bus.waitBusy(" A4 power-off");
-  _screenOn = false;
+  // Keep the panel powered after HQ updates so a static image does not drift
+  // gray while the controller is idle. Explicit deep sleep still powers it off.
   _redriveAfterGray = true;
 }
 
@@ -686,11 +724,7 @@ void Uc8279cA4Driver::cleanupGrayscaleBuffers(EpdBus& bus, const uint8_t* bw) {
 // The delay is timed here, from the last refresh, so callers can call this
 // whenever they are otherwise idle.
 void Uc8279cA4Driver::controllerIdle(EpdBus& bus) {
-  constexpr unsigned long IDLE_POWER_OFF_MS = 1500;
-  if (_pendingRefresh || !_screenOn || _basePending || millis() - _lastRefreshMs < IDLE_POWER_OFF_MS) return;
-  bus.cmd(CMD_POWER_OFF);
-  bus.waitBusy(" A4 power-off");
-  _screenOn = false;
+  (void)bus;
 }
 
 void Uc8279cA4Driver::deepSleep(EpdBus& bus) {

@@ -45,10 +45,6 @@ class SDCardManager {
 
   SDCardManager();
   bool begin();
-  // Select a conservative transfer clock for unreliable/slow cards. The
-  // choice is applied on the next mount (and immediately on SPI cards).
-  void setSlowWriteMode(bool enabled);
-  bool slowWriteMode() const { return slowWriteMode_; }
   StartupError startupError() const { return startupError_; }
   bool ready() const;
   // Returns the total card capacity in bytes. Cached at begin(); 0 if not mounted.
@@ -82,12 +78,12 @@ class SDCardManager {
   // Ensure a directory exists, creating it if necessary. Returns true on success.
   bool ensureDirectoryExists(const char* path);
 
-  FsFile open(const char* path, const oflag_t oflag = O_RDONLY) { return vol().open(path, oflag); }
-  bool mkdir(const char* path, const bool pFlag = true) { return vol().mkdir(path, pFlag); }
-  bool exists(const char* path) { return vol().exists(path); }
-  bool remove(const char* path) { return vol().remove(path); }
-  bool rmdir(const char* path) { return vol().rmdir(path); }
-  bool rename(const char* path, const char* newPath) { return vol().rename(path, newPath); }
+  FsFile open(const char* path, const oflag_t oflag = O_RDONLY);
+  bool mkdir(const char* path, const bool pFlag = true);
+  bool exists(const char* path);
+  bool remove(const char* path);
+  bool rmdir(const char* path);
+  bool rename(const char* path, const char* newPath);
   // Restore the previous complete write after interrupted publication.
   // Use only for paths owned by writeFile(), whose sidecars are reserved.
   bool recoverWrittenFile(const char* path);
@@ -146,7 +142,6 @@ class SDCardManager {
   static SDCardManager instance;
 
   bool initialized = false;
-  bool slowWriteMode_ = false;
   StartupError startupError_ = StartupError::Unknown;
   PowerHook _powerHook = nullptr;
 

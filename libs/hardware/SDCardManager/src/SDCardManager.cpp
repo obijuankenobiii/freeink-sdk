@@ -19,20 +19,6 @@
 
 SDCardManager SDCardManager::instance;
 
-namespace freeink {
-bool sdSlowWriteMode() { return SDCardManager::getInstance().slowWriteMode(); }
-}
-
-void SDCardManager::setSlowWriteMode(const bool enabled) {
-  slowWriteMode_ = enabled;
-#if !FREEINK_SD_SDMMC
-  if (initialized && sd.card()) {
-    sd.card()->spiSetSckSpeed(enabled ? 8000000UL : 40000000UL);
-  }
-#endif
-  if (Serial) Serial.printf("[%lu] [SD] slow write mode=%d\n", millis(), enabled ? 1 : 0);
-}
-
 #if FREEINK_SD_SDMMC
 SDCardManager::SDCardManager() {}
 
@@ -184,8 +170,7 @@ bool SDCardManager::begin() {
                              ? BoardConfig::ACTIVE.sd.mosi
                              : (BoardConfig::ACTIVE.sd.separateSpi ? -1 : BoardConfig::ACTIVE.display.mosi);
   const int8_t SD_MISO = BoardConfig::ACTIVE.sd.miso;
-  const uint32_t SPI_FQ = slowWriteMode_ ? 8000000 :
-                          (BoardConfig::ACTIVE.sd.spiHz != 0 ? BoardConfig::ACTIVE.sd.spiHz : 40000000);
+  const uint32_t SPI_FQ = BoardConfig::ACTIVE.sd.spiHz != 0 ? BoardConfig::ACTIVE.sd.spiHz : 40000000;
 
   if (_powerHook) _powerHook();  // board brings up its SD rail (e.g. PMIC) if needed
 
@@ -367,6 +352,57 @@ FsBlockDeviceInterface* SDCardManager::detachFilesystemForRawAccess() { return n
 #endif  // USE_BLOCK_DEVICE_INTERFACE || HAS_SDIO_CLASS
 #endif  // FREEINK_SD_SDMMC
 
+FsFile SDCardManager::open(const char* path, const oflag_t oflag) {
+  FsFile file;
+  if (!initialized || !path) {
+    if (Serial)
+      Serial.printf("[%lu] [SDIO][OPEN] path=%s flags=0x%08lX ok=0 mounted=%d\n", millis(), path ? path : "<null>",
+                    static_cast<unsigned long>(oflag), initialized ? 1 : 0);
+    return file;
+  }
+  const uint32_t start = millis();
+  file = vol().open(path, oflag);
+  if (Serial) {
+    Serial.printf("[%lu] [SDIO][OPEN] path=%s flags=0x%08lX ok=%d size=%llu elapsed=%lu\n", millis(), path,
+                  static_cast<unsigned long>(oflag), file ? 1 : 0,
+                  static_cast<unsigned long long>(file ? file.size() : 0),
+                  static_cast<unsigned long>(millis() - start));
+  }
+  return file;
+}
+
+bool SDCardManager::mkdir(const char* path, const bool pFlag) {
+  const bool ok = initialized && path && vol().mkdir(path, pFlag);
+  if (Serial) Serial.printf("[%lu] [SDIO][META] mkdir path=%s ok=%d\n", millis(), path ? path : "<null>", ok ? 1 : 0);
+  return ok;
+}
+
+bool SDCardManager::exists(const char* path) {
+  const bool ok = initialized && path && vol().exists(path);
+  if (Serial) Serial.printf("[%lu] [SDIO][META] exists path=%s result=%d\n", millis(), path ? path : "<null>", ok ? 1 : 0);
+  return ok;
+}
+
+bool SDCardManager::remove(const char* path) {
+  const bool ok = initialized && path && vol().remove(path);
+  if (Serial) Serial.printf("[%lu] [SDIO][META] remove path=%s ok=%d\n", millis(), path ? path : "<null>", ok ? 1 : 0);
+  return ok;
+}
+
+bool SDCardManager::rmdir(const char* path) {
+  const bool ok = initialized && path && vol().rmdir(path);
+  if (Serial) Serial.printf("[%lu] [SDIO][META] rmdir path=%s ok=%d\n", millis(), path ? path : "<null>", ok ? 1 : 0);
+  return ok;
+}
+
+bool SDCardManager::rename(const char* path, const char* newPath) {
+  const bool ok = initialized && path && newPath && vol().rename(path, newPath);
+  if (Serial)
+    Serial.printf("[%lu] [SDIO][META] rename from=%s to=%s ok=%d\n", millis(), path ? path : "<null>",
+                  newPath ? newPath : "<null>", ok ? 1 : 0);
+  return ok;
+}
+
 bool SDCardManager::syncFilesystem() {
   if (!initialized) return false;
   // FsFile stores the root handle inline. Its sync() reaches the mounted
@@ -376,8 +412,12 @@ bool SDCardManager::syncFilesystem() {
     if (Serial) Serial.printf("[%lu] [SD] Could not open volume for sync\n", millis());
     return false;
   }
+  const uint32_t start = millis();
   const bool synced = root.sync();
   const bool closed = root.close();
+  if (Serial)
+    Serial.printf("[%lu] [SDIO][SYNC] volume synced=%d closed=%d elapsed=%lu\n", millis(), synced ? 1 : 0,
+                  closed ? 1 : 0, static_cast<unsigned long>(millis() - start));
   if ((!synced || !closed) && Serial)
     Serial.printf("[%lu] [SD] Volume sync failed; keeping filesystem mounted\n", millis());
   return synced && closed;
@@ -641,7 +681,19 @@ bool SDCardManager::ensureDirectoryExists(const char* path) {
 }
 
 bool SDCardManager::openFileForRead(const char* moduleName, const char* path, FsFile& file) {
+  const uint32_t start = millis();
+  if (!initialized || !path) {
+    if (Serial)
+      Serial.printf("[%lu] [SDIO][READ-OPEN] module=%s path=%s ok=0 mounted=%d\n", millis(),
+                    moduleName ? moduleName : "<null>", path ? path : "<null>", initialized ? 1 : 0);
+    return false;
+  }
   file = vol().open(path, O_RDONLY);
+  if (Serial)
+    Serial.printf("[%lu] [SDIO][READ-OPEN] module=%s path=%s ok=%d size=%llu elapsed=%lu\n", millis(),
+                  moduleName ? moduleName : "<null>", path ? path : "<null>", file ? 1 : 0,
+                  static_cast<unsigned long long>(file ? file.size() : 0),
+                  static_cast<unsigned long>(millis() - start));
   if (!file) {
     if (Serial) Serial.printf("[%lu] [%s] Failed to open file for reading: %s\n", millis(), moduleName, path);
     return false;
@@ -650,16 +702,36 @@ bool SDCardManager::openFileForRead(const char* moduleName, const char* path, Fs
 }
 
 bool SDCardManager::openFileForReadWithBackup(const char* path, FsFile& file) {
-  if (!path) return false;
+  const uint32_t start = millis();
+  if (!initialized || !path) {
+    if (Serial)
+      Serial.printf("[%lu] [SDIO][READ-OPEN] module=SD path=%s ok=0 mounted=%d\n", millis(),
+                    path ? path : "<null>", initialized ? 1 : 0);
+    return false;
+  }
   file = vol().open(path, O_RDONLY);
-  if (file) return true;
+  if (file) {
+    if (Serial)
+      Serial.printf("[%lu] [SDIO][READ-OPEN] module=SD path=%s ok=1 size=%llu elapsed=%lu\n", millis(), path,
+                    static_cast<unsigned long long>(file.size()), static_cast<unsigned long>(millis() - start));
+    return true;
+  }
   if (!vol().exists(path)) {
     const String backup = String(path) + ".bak";
     if (backup.length() == strlen(path) + 4) {
       file = vol().open(backup.c_str(), O_RDONLY);
-      if (file) return true;
+      if (file) {
+        if (Serial)
+          Serial.printf("[%lu] [SDIO][READ-OPEN] module=SD path=%s fallback=%s ok=1 size=%llu elapsed=%lu\n", millis(),
+                        path, backup.c_str(), static_cast<unsigned long long>(file.size()),
+                        static_cast<unsigned long>(millis() - start));
+        return true;
+      }
     }
   }
+  if (Serial)
+    Serial.printf("[%lu] [SDIO][READ-OPEN] module=SD path=%s ok=0 elapsed=%lu\n", millis(), path,
+                  static_cast<unsigned long>(millis() - start));
   if (Serial) Serial.printf("[%lu] [SD] Failed to open file for reading: %s\n", millis(), path);
   return false;
 }
@@ -673,7 +745,18 @@ bool SDCardManager::openFileForRead(const char* moduleName, const String& path, 
 }
 
 bool SDCardManager::openFileForWrite(const char* moduleName, const char* path, FsFile& file) {
+  const uint32_t start = millis();
+  if (!initialized || !path) {
+    if (Serial)
+      Serial.printf("[%lu] [SDIO][WRITE-OPEN] module=%s path=%s ok=0 mounted=%d\n", millis(),
+                    moduleName ? moduleName : "<null>", path ? path : "<null>", initialized ? 1 : 0);
+    return false;
+  }
   file = vol().open(path, O_RDWR | O_CREAT | O_TRUNC);
+  if (Serial)
+    Serial.printf("[%lu] [SDIO][WRITE-OPEN] module=%s path=%s ok=%d elapsed=%lu\n", millis(),
+                  moduleName ? moduleName : "<null>", path ? path : "<null>", file ? 1 : 0,
+                  static_cast<unsigned long>(millis() - start));
   if (!file) {
     if (Serial) Serial.printf("[%lu] [%s] Failed to open file for writing: %s\n", millis(), moduleName, path);
     return false;
