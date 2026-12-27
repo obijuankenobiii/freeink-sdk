@@ -350,7 +350,7 @@ void drawFront(Draw how, const uint32_t changedGroups = 0xFFFFFFFFu, const EpdRe
   const int temperature = static_cast<int>(epd_ambient_temperature());
   // The trimmed table reinforces same-color endpoints; cleanup keeps the full erase/redraw table.
   const EpdWaveform* fast = my_waveform_fast();
-  const EpdWaveform* fastDu = my_waveform_fast_du();
+  const EpdWaveform* fastDu = my_waveform_fast_du_clean();
   const EpdWaveform* gray8 = my_waveform_gray8();
   const int wipeProfile = g_textAaAnimationSpeed == 0 ? 0 : (g_textAaAnimationSpeed == 2 ? 3 : 1);
   const EpdWaveform* textWipe = my_waveform_wipe_gl(wipeProfile);
@@ -490,7 +490,7 @@ void drawFront(Draw how, const uint32_t changedGroups = 0xFFFFFFFFu, const EpdRe
                              how == Draw::TextGl16 ? "full GL16" :
                              useTrimmedGc ? "trimmed GC16" : "full GC16";
   const int waveformPhases = useMatrix ? matrix->mode_data[0]->range_data[0]->phases :
-                              useFastDu ? 14 :
+                              useFastDu ? 26 :
                               useGray8Gl ? 30 :
                               useTextWipe ? (textWipe->mode_data[0]->range_data[0]->phases + 9) :
                               useTextGl16 ? textWipe->mode_data[0]->range_data[0]->phases :
