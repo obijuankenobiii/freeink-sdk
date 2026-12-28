@@ -888,13 +888,8 @@ bool EpdiyDriver::displayGray16Image(EpdBus& bus, const uint8_t* levels, bool tu
   g_basePending = false;  // the image replaces any staged grayscale base
   // With the calibration table a clean (not fast) image is drawn from a
   // cleared screen, so its levels are the table's own.
-  const bool forcedFullFrame = g_firstFrameAllPixels || g_resyncPending;
   Draw how = g_tuned ? (fast ? Draw::Tuned : Draw::TunedClean) : (fast ? Draw::Gc16Reinforced : Draw::Gc16All);
-  if (g_firstFrameAllPixels) {
-    how = g_tuned ? Draw::TunedClean : Draw::Gc16All;
-    g_resyncPending = false;
-    g_firstFrameAllPixels = false;
-  } else if (g_resyncPending) {
+  if (g_resyncPending) {
     how = Draw::Gc16All;
     g_resyncPending = false;
   } else if (g_tuned && g_builtinInk) {
@@ -908,17 +903,18 @@ bool EpdiyDriver::displayGray16Image(EpdBus& bus, const uint8_t* levels, bool tu
   } else if (fast && changed == 0 && g_glassMatchesFront) {
     return true;  // already on the glass
   }
-  // RickyOS's native text-AA path commits a complete 4bpp frame using the
-  // held-diagonal gray16 profile.  It is a one-shot hint, so forced first
-  // frames/resyncs above still win and the caller clears the hint afterwards.
-  if ((g_textAaAnimation == 1 || g_textAaAnimation == 2) && !forcedFullFrame && !g_tuned) {
+  if ((g_textAaAnimation == 1 || g_textAaAnimation == 2) && !g_tuned) {
     // Native text-AA uses EPDiy's spatial GL wipe: each horizontal band starts
     // one waveform phase after the preceding band, creating RickyOS's visible
     // left/right page-turn animation instead of a simultaneous gray flash.
     const int wipeProfile = g_textAaAnimationSpeed == 0 ? 0 : (g_textAaAnimationSpeed == 2 ? 3 : 1);
     if (my_waveform_wipe_gl(wipeProfile)) how = Draw::TextWipe;
-  } else if (g_textAaAnimation == 3 && !forcedFullFrame && !g_tuned) {
+  } else if (g_textAaAnimation == 3 && !g_tuned) {
     how = Draw::TextGl16;
+  }
+  if (g_firstFrameAllPixels) {
+    how = g_tuned ? Draw::TunedClean : Draw::Gc16Half;
+    g_firstFrameAllPixels = false;
   }
   drawFront(how);
   return g_glassMatchesFront;
