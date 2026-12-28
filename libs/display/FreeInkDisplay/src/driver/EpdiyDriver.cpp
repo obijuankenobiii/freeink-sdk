@@ -52,11 +52,6 @@ bool g_firstFrameAllPixels = false;
 // False after a failed draw: the glass then differs from the front buffer, so
 // an unchanged next frame must still be drawn.
 bool g_glassMatchesFront = false;
-// Native text AA leaves intermediate gray ink on the panel.  The framebuffer
-// is still valid, but the physical panel needs one clean-from-white handoff
-// before the next ordinary page; otherwise gray residue can accumulate while
-// the logical baseline incorrectly says the glass is already clean.
-bool g_grayOnPanel = false;
 // A grayscale base staged by displayGrayscaleBase() and not drawn yet, and the
 // refresh mode it asked for.
 bool g_basePending = false;
@@ -216,7 +211,6 @@ enum class Draw : uint8_t {
   Gray8Gl,       // vendor 30-phase non-flashing GL waveform for AA overlays
   TextWipe,      // native gray16 text turn with spatial left/right band reveal
   TextGl16,       // native gray16 text turn without spatial animation
-  GrayCleanup,    // clear residual native-AA gray before the next page
   Gc16Reinforced,  // trimmed transitions with gentle black/white same-color reinforcement
   Gc16ReinforcedDiff,  // trimmed GC16 waveform on changed pixels
   Gc16QualityWindow,  // full-quality GC16 waveform restricted to an image window
@@ -258,8 +252,6 @@ bool prepareFrame(const uint8_t* fb, RefreshMode mode, Draw& how, uint32_t& chan
   }
   if (g_firstFrameAllPixels || resyncNow || g_forceNextFrameFull) {
     how = Draw::Gc16All;
-  } else if (g_grayOnPanel) {
-    how = Draw::GrayCleanup;
   } else if (mode == RefreshMode::Half) {
     // Metalio's vendor Half mode is a full GC16 conditioning pass. Do not use
     // the trimmed reader waveform here: its shorter endpoint drive can leave
@@ -350,12 +342,12 @@ void drawFront(Draw how, const uint32_t changedGroups = 0xFFFFFFFFu, const EpdRe
   const int temperature = static_cast<int>(epd_ambient_temperature());
   // The trimmed table reinforces same-color endpoints; cleanup keeps the full erase/redraw table.
   const EpdWaveform* fast = my_waveform_fast();
-  const EpdWaveform* fastDu = my_waveform_fast_du_clean();
+  const EpdWaveform* fastDu = &MY_WAVEFORM;
   const EpdWaveform* gray8 = my_waveform_gray8();
   const int wipeProfile = g_textAaAnimationSpeed == 0 ? 0 : (g_textAaAnimationSpeed == 2 ? 3 : 1);
   const EpdWaveform* textWipe = my_waveform_wipe_gl(wipeProfile);
   const EpdWaveform* matrix = my_waveform_matrix();
-  const bool useFastDu = (how == Draw::FastDu || how == Draw::GrayCleanup) && fastDu;
+  const bool useFastDu = how == Draw::FastDu && fastDu;
   const bool useGray8Gl = how == Draw::Gray8Gl && gray8;
   const bool useTextWipe = how == Draw::TextWipe && textWipe;
   const bool useTextGl16 = how == Draw::TextGl16 && textWipe;
@@ -415,9 +407,6 @@ void drawFront(Draw how, const uint32_t changedGroups = 0xFFFFFFFFu, const EpdRe
         return updateArea ? updateQualityWindow(*updateArea, temperature)
                           : epd_hl_update_screen_full(&g_hl, MODE_GC16, temperature);
       case Draw::FastDu:
-        // All rows/columns participate so the closing neutral scan and the
-        // table's retained-black reinforcement reach the whole page. Real
-        // old/new pairs keep unchanged white neutral throughout the update.
         return epd_hl_update_screen_full(&g_hl, MODE_DU, temperature);
       case Draw::Gray8Gl:
         // The Plus vendor path uses the 30-phase GL table for reader AA. It
@@ -438,19 +427,10 @@ void drawFront(Draw how, const uint32_t changedGroups = 0xFFFFFFFFu, const EpdRe
                                          : (g_textAaWipeReverse ? 0u : 3u);
         const EpdDrawMode mode = static_cast<EpdDrawMode>(MODE_GL16 | MODE_SPATIAL_WIPE_GL |
                                                           (orientation << 13));
-        // The animated vendor path explicitly packs every old/new gray pair;
-        // it is not the ordinary skipped differential path.
         return updateSpatialText(mode, temperature);
       }
       case Draw::TextGl16:
-        // Non-animated native text uses the exact same cleaned GL16 table as
-        // the animated path; only the spatial band scheduling is omitted.
         return epd_hl_update_screen(&g_hl, MODE_GL16, temperature);
-      case Draw::GrayCleanup: {
-        // Reuse the existing fast-pixel cleanup waveform. GC16 is a
-        // black-conditioning waveform and is the source of the visible flash.
-        return epd_hl_update_screen_full(&g_hl, MODE_DU, temperature);
-      }
       case Draw::Gc16All:
         return epd_hl_update_screen_full(&g_hl, MODE_GC16, temperature);
     }
@@ -471,7 +451,7 @@ void drawFront(Draw how, const uint32_t changedGroups = 0xFFFFFFFFu, const EpdRe
   const int64_t waveformEndUs = esp_timer_get_time();
   // Keep the rails powered between normal frames.  deepSleep() owns the
   // explicit power-down so normal page turns do not pay the TPS65185 startup.
-  static const char* const kDrawNames[] = {"DU fast", "GL16 gray8", "spatial wipe", "text GL16", "gray cleanup", "GC16 reinforced", "GC16 reinforced diff",
+  static const char* const kDrawNames[] = {"DU fast", "GL16 gray8", "spatial wipe", "text GL16", "GC16 reinforced", "GC16 reinforced diff",
                                            "GC16 quality window", "GC16 all", "GC16 half",
                                            "tuned", "tuned clean", "tuned clean from front"};
   const int64_t endUs = esp_timer_get_time();
@@ -490,7 +470,7 @@ void drawFront(Draw how, const uint32_t changedGroups = 0xFFFFFFFFu, const EpdRe
                              how == Draw::TextGl16 ? "full GL16" :
                              useTrimmedGc ? "trimmed GC16" : "full GC16";
   const int waveformPhases = useMatrix ? matrix->mode_data[0]->range_data[0]->phases :
-                              useFastDu ? 26 :
+                              useFastDu ? 20 :
                               useGray8Gl ? 30 :
                               useTextWipe ? (textWipe->mode_data[0]->range_data[0]->phases + 9) :
                               useTextGl16 ? textWipe->mode_data[0]->range_data[0]->phases :
@@ -514,7 +494,6 @@ void drawFront(Draw how, const uint32_t changedGroups = 0xFFFFFFFFu, const EpdRe
                     static_cast<long long>((waveformEndUs - waveformStartUs) / 1000),
                     static_cast<long long>((endUs - startUs) / 1000));
   g_glassMatchesFront = err == EPD_DRAW_SUCCESS;
-  if (how == Draw::GrayCleanup && err == EPD_DRAW_SUCCESS) g_grayOnPanel = false;
   if (err == EPD_DRAW_SUCCESS) {
     // A full-screen quality window runs the same complete GC16 conditioning
     // as Gc16All. Count it as finished so deepSleep() does not repeat it.
@@ -953,7 +932,6 @@ bool EpdiyDriver::displayGray16Image(EpdBus& bus, const uint8_t* levels, bool tu
     how = Draw::TextGl16;
   }
   drawFront(how);
-  if (g_textAaAnimation != 0 && g_glassMatchesFront) g_grayOnPanel = true;
   return g_glassMatchesFront;
 }
 
@@ -997,13 +975,19 @@ bool EpdiyDriver::displayGray16ImageWindow(EpdBus& bus, const uint8_t* levels, b
 
   g_basePending = false;
   Draw how = g_tuned ? (fast ? Draw::Tuned : Draw::TunedClean)
-                     : Draw::Gc16Reinforced;
+                     : (fast ? Draw::Gc16Reinforced : Draw::Gc16QualityWindow);
   // Native Ultra is still a windowed update.  Use the clean quality waveform
   // only inside the mapped image rectangle; submitting Draw::Gc16All here
   // refreshed the entire page and made the image appear at the wrong origin.
   const EpdRect area = {static_cast<int16_t>(x), static_cast<int16_t>(y), static_cast<int16_t>(w),
                         static_cast<int16_t>(h)};
   drawFront(how, 0xFFFFFFFFu, &area);
+  if (!fast && g_glassMatchesFront && g_hl.front_fb && g_hl.back_fb) {
+    const uint32_t bytes = geometry().bufferSize * 4u;
+    memcpy(g_hl.back_fb, g_hl.front_fb, bytes);
+    INX_SERIAL.printf("[%lu] [METALIO_PLUS][HQ-WINDOW] baseline synced bytes=%u\n", millis(),
+                      static_cast<unsigned>(bytes));
+  }
   return g_glassMatchesFront;
 }
 
