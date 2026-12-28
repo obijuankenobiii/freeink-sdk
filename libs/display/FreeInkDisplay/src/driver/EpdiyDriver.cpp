@@ -71,10 +71,7 @@ SemaphoreHandle_t g_powerLock = nullptr;
 TaskHandle_t g_asyncTask = nullptr;
 SemaphoreHandle_t g_asyncDone = nullptr;
 volatile bool g_asyncInFlight = false;
-// Keep the rails on only briefly after a frame. This preserves quick adjacent
-// updates while preventing a completed HQ waveform from drifting gray while
-// VCOM remains powered at idle.
-constexpr uint64_t kPowerHoldUs = 1000 * 1000;
+constexpr uint64_t kPowerHoldUs = 150 * 1000;
 
 void powerOffLocked() {
   if (g_powerOffTimer) esp_timer_stop(g_powerOffTimer);
@@ -83,7 +80,6 @@ void powerOffLocked() {
 }
 
 void powerOffTimerFired(void*) {
-  // A frame in progress holds the lock and re-arms the timer when it ends.
   if (xSemaphoreTake(g_powerLock, 0) != pdTRUE) return;
   powerOffLocked();
   xSemaphoreGive(g_powerLock);
@@ -322,13 +318,15 @@ EpdDrawError updateSpatialText(const EpdDrawMode mode, int temperature) {
 void drawFront(Draw how, const uint32_t changedGroups = 0xFFFFFFFFu, const EpdRect* updateArea = nullptr) {
   xSemaphoreTake(g_powerLock, portMAX_DELAY);
   const int64_t startUs = esp_timer_get_time();
-  esp_timer_stop(g_powerOffTimer);
+  if (g_powerOffTimer) esp_timer_stop(g_powerOffTimer);
   if (!g_powered) {
     epd_poweron();
     g_powered = true;
   }
   const int64_t poweredUs = esp_timer_get_time();
-  if (!metalioplus::panelPowerGood()) {
+  const bool fastDuFrame = how == Draw::FastDu;
+  const bool vcomOn = fastDuFrame ? metalioplus::panelPowerGood() : metalioplus::setVcomActive(true);
+  if (!metalioplus::panelPowerGood() || !vcomOn) {
     const int64_t failedUs = esp_timer_get_time();
     LOG_ERR(TAG, "panel power failed; frame not drawn");
     LOG_INF(TAG, "timing mode=%s status=panel-power-failed prep+scan=0ms total=%lldms",
@@ -470,7 +468,7 @@ void drawFront(Draw how, const uint32_t changedGroups = 0xFFFFFFFFu, const EpdRe
                              how == Draw::TextGl16 ? "full GL16" :
                              useTrimmedGc ? "trimmed GC16" : "full GC16";
   const int waveformPhases = useMatrix ? matrix->mode_data[0]->range_data[0]->phases :
-                              useFastDu ? 20 :
+                              useFastDu ? fastDu->mode_data[0]->range_data[0]->phases :
                               useGray8Gl ? 30 :
                               useTextWipe ? (textWipe->mode_data[0]->range_data[0]->phases + 9) :
                               useTextGl16 ? textWipe->mode_data[0]->range_data[0]->phases :
@@ -500,17 +498,17 @@ void drawFront(Draw how, const uint32_t changedGroups = 0xFFFFFFFFu, const EpdRe
     const bool fullQualityWindow = how == Draw::Gc16QualityWindow &&
         (!updateArea || (updateArea->x == 0 && updateArea->y == 0 &&
                          updateArea->width == epd_width() && updateArea->height == epd_height()));
-    g_deepInk = how == Draw::Gc16All || how == Draw::Gc16Half || fullQualityWindow;
+    g_deepInk = how == Draw::Gc16All || fullQualityWindow;
     g_builtinInk = how == Draw::FastDu || how == Draw::Gc16All || how == Draw::Gc16Half || how == Draw::Gc16Reinforced ||
                    how == Draw::Gc16ReinforcedDiff;
   }
-  // Sleep owns the explicit power-down boundary; normal book frames keep the
-  // pre-commit rail timing.
-  // Keep TPS65185/VCOM powered while the device is awake. Dropping the rails
-  // after a completed waveform lets older ink charge reappear a few seconds
-  // later (the next frame then shows an unnecessary 85 ms power-up). The
-  // actual sleep path owns powerOffLocked(), so normal refreshes never enter
-  // this delayed shutdown path.
+  if (!fastDuFrame) {
+    if (!metalioplus::setVcomActive(false)) {
+      powerOffLocked();
+    } else if (g_deepInk || how == Draw::Gray8Gl || how == Draw::Gc16QualityWindow) {
+      if (g_powerOffTimer) esp_timer_start_once(g_powerOffTimer, kPowerHoldUs);
+    }
+  }
   if (err != EPD_DRAW_SUCCESS) LOG_ERR(TAG, "EPDiy update failed: 0x%x", static_cast<unsigned>(err));
   xSemaphoreGive(g_powerLock);
 }
@@ -618,13 +616,11 @@ void EpdiyDriver::skipInitialResync() { g_resyncPending = false; }
 void EpdiyDriver::deepSleep(EpdBus& bus) {
   (void)bus;
   completeAsyncDraw();
-  // SleepActivity has already rendered the target sleep frame. Do not add a
-  // second full waveform here: it only lengthens sleep entry.
-  if (g_started && g_glassMatchesFront && !g_deepInk) drawFront(Draw::Gc16All);
   if (!g_started) return;
   xSemaphoreTake(g_powerLock, portMAX_DELAY);
   powerOffLocked();
   xSemaphoreGive(g_powerLock);
+  metalioplus::holdPanelBusForSleep();
 }
 
 bool EpdiyDriver::refreshRetainedFrame() {
@@ -642,7 +638,7 @@ bool EpdiyDriver::refreshRetainedFrame() {
 void EpdiyDriver::display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) {
   (void)bus;
   (void)prev;
-  (void)turnOff;  // the rails are always dropped below
+  (void)turnOff;
   completeAsyncDraw();
   Draw how;
   uint32_t changed = 0;
@@ -787,8 +783,6 @@ bool EpdiyDriver::displayGrayBufferWindow(EpdBus& bus, const uint8_t* fb, bool t
   // that made High images lose their light gray tones.
   if (!overlayGrayArea(x, y, w, h, kHighQualityGrayLight)) return false;
   if (factoryMode) {
-    // Keep the same windowed reinforced waveform as the normal High path;
-    // the custom quality-window dirty-line mask produces white bands.
     const EpdRect area = {static_cast<int16_t>(x), static_cast<int16_t>(y), static_cast<int16_t>(w),
                           static_cast<int16_t>(h)};
     drawFront(Draw::Gc16Reinforced, 0xFFFFFFFFu, &area);
@@ -796,11 +790,6 @@ bool EpdiyDriver::displayGrayBufferWindow(EpdBus& bus, const uint8_t* fb, bool t
   }
   const EpdRect area = {static_cast<int16_t>(x), static_cast<int16_t>(y), static_cast<int16_t>(w),
                         static_cast<int16_t>(h)};
-  // EPDiy's area update compares and copies only this rectangle while its
-  // waveform masks unchanged pixels.  This preserves the existing image
-  // outside the high-quality image region.
-  // Use the pre-dd8fb24f reinforced waveform, constrained to the image
-  // rectangle so the surrounding book text does not flash.
   drawFront(Draw::Gc16Reinforced, 0xFFFFFFFFu, &area);
   return g_glassMatchesFront;
 }
@@ -860,7 +849,7 @@ bool EpdiyDriver::getGray16Levels(uint8_t (*paths)[3]) const {
 
 bool EpdiyDriver::displayGray16Image(EpdBus& bus, const uint8_t* levels, bool turnOff, bool fast) {
   (void)bus;
-  (void)turnOff;  // the rails are always dropped after a frame
+  (void)turnOff;
   // A page base is submitted asynchronously immediately before the native
   // image pass.  Drain it before changing EPDiy's front buffer; otherwise the
   // refresh worker can read the buffer while this path is rewriting it and
@@ -975,10 +964,7 @@ bool EpdiyDriver::displayGray16ImageWindow(EpdBus& bus, const uint8_t* levels, b
 
   g_basePending = false;
   Draw how = g_tuned ? (fast ? Draw::Tuned : Draw::TunedClean)
-                     : (fast ? Draw::Gc16Reinforced : Draw::Gc16QualityWindow);
-  // Native Ultra is still a windowed update.  Use the clean quality waveform
-  // only inside the mapped image rectangle; submitting Draw::Gc16All here
-  // refreshed the entire page and made the image appear at the wrong origin.
+                     : Draw::Gc16Reinforced;
   const EpdRect area = {static_cast<int16_t>(x), static_cast<int16_t>(y), static_cast<int16_t>(w),
                         static_cast<int16_t>(h)};
   drawFront(how, 0xFFFFFFFFu, &area);

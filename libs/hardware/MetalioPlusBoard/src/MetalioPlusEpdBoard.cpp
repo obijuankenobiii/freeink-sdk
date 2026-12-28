@@ -21,6 +21,7 @@ constexpr const char* TAG = "metalioplus";
 
 // TPS65185 registers.
 constexpr uint8_t TPS_ENABLE = 0x01;
+constexpr uint8_t TPS_ENABLE_VCOM = 0x10;
 constexpr uint8_t TPS_VCOM1 = 0x03;
 constexpr uint8_t TPS_VCOM2 = 0x04;
 constexpr uint8_t TPS_UPSEQ0 = 0x09;
@@ -79,15 +80,16 @@ bool tpsRead(uint8_t reg, uint8_t& value) {
 
 // EPDiy calls set_ctrl around every frame; setOutputs() skips unchanged lines.
 // Retried because a lost write while powering down would leave VCOM on the glass.
-void writeTpsLines() {
-  if (!expanderOk) return;
+bool writeTpsLines() {
+  if (!expanderOk) return false;
   const uint16_t value = (tpsWakeup ? 1u << PIN_TPS_WAKEUP : 0) | (tpsPwrup ? 1u << PIN_TPS_PWRUP : 0) |
                          (tpsVcomCtrl ? 1u << PIN_TPS_VCOM_CTRL : 0);
   for (int attempt = 0; attempt < 3; ++attempt) {
-    if (setOutputs(TPS_LINES, value)) return;
+    if (setOutputs(TPS_LINES, value)) return true;
     delay(2);
   }
   ESP_LOGE(TAG, "TPS65185 control lines not written");
+  return false;
 }
 
 bool waitPowerGoodPin(uint32_t timeoutMs) {
@@ -175,20 +177,15 @@ void boardPowerOff(epd_ctrl_state_t* state) {
   tpsVcomCtrl = false;
   tpsPwrup = false;
   boardSetCtrl(state, &mask);
-  // Vendor sleep sequence (manual 8.4): PWRUP/VCOM low must settle before
-  // WAKEUP is released.  The previous 1 ms gap allowed the panel rails and
-  // LCD bus to enter sleep while the glass was still driven.
-  delay(50);
+  delay(1);
   tpsWakeup = false;
   boardSetCtrl(state, &mask);
-  // Do not park the bus or enter MCU light sleep until TPS65185 has completed
-  // its shutdown interval.  The vendor uses >=120 ms here.
-  delay(120);
   tpsOk = false;
 }
 
 bool powerOnOnce(epd_ctrl_state_t* state) {
   const epd_ctrl_state_t mask = {.ep_output_enable = true, .ep_mode = true, .ep_stv = true};
+  if (!setOutput(PIN_SCREEN_POWER, true)) return false;
   gpio_set_level(PIN_BORDER, 0);
   epd_lcd_start_pulse_restore();
   state->ep_output_enable = false;
@@ -314,6 +311,20 @@ const EpdBoardDefinition BOARD = {
 const EpdBoardDefinition& epdBoard() { return BOARD; }
 
 bool panelPowerGood() { return tpsOk; }
+
+bool setVcomActive(const bool on) {
+  if (!tpsOk || tpsVcomCtrl == on) return tpsOk;
+  if (on && !tpsWrite(TPS_ENABLE, TPS_ENABLE_ALL_RAILS)) return false;
+  const bool previous = tpsVcomCtrl;
+  tpsVcomCtrl = on;
+  if (!writeTpsLines()) {
+    tpsVcomCtrl = previous;
+    return false;
+  }
+  if (!on && !tpsWrite(TPS_ENABLE, static_cast<uint8_t>(TPS_ENABLE_ALL_RAILS & ~TPS_ENABLE_VCOM))) return false;
+  if (on) delay(2);
+  return true;
+}
 
 void holdPanelBusForSleep() { holdPanelBusForSleepImpl(); }
 
