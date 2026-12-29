@@ -1102,7 +1102,7 @@ bool FreeInkDisplay::displayGray16ImageWindow(const uint8_t* levels, uint16_t x,
   _redRamSynced = false;
   if (_inversionDirty) fast = false;
   _inversionDirty = false;
-  const uint32_t imageBytes = static_cast<uint32_t>(getDisplayWidth() / 2) * getDisplayHeight();
+  const uint32_t imageBytes = (static_cast<uint32_t>(w) * h + 1u) / 2u;
   if (_inverted) invertBytes(const_cast<uint8_t*>(levels), imageBytes);
   const bool shown = _driver->displayGray16ImageWindow(_bus, levels, turnOffScreen, fast, x, y, w, h);
   if (_inverted) invertBytes(const_cast<uint8_t*>(levels), imageBytes);

@@ -162,7 +162,10 @@ python3 libs/display/FreeInkDisplay/test/host/run_uc8253_power.py
 python3 libs/display/FreeInkDisplay/test/host/run_picco.py
 python3 libs/display/FreeInkDisplay/test/host/run_e1001.py
 python3 libs/display/FreeInkDisplay/test/host/run_epdiy_handoff.py
+python3 libs/display/FreeInkDisplay/test/host/run_epdiy_vendor_du.py
+python3 libs/display/FreeInkDisplay/test/host/run_epdiy_submission.py
 python3 libs/display/epdiy/test/host/test_fast_du_closure.py
+python3 libs/display/epdiy/test/host/test_fast_du24.py
 ```
 
 These compile production drivers against recording buses. The Pro suite also
@@ -174,23 +177,33 @@ bit-banged panel probe. The checks cover transfer
 sequences, grayscale uploads, refresh lifecycle, and power-state behavior for
 the drivers included in each harness.
 
-The EPDiy handoff suite runs the production fast/quality/sleep coordination
-against recording scan adapters under ASan/UBSan. It checks that consecutive
-fast draws add no separate clears or power cycles, DU and full-page AA retain
-actual history buffers, identical white frames are skipped, complete quality
-draws restore phase skipping, image windows include unchanged pixels only inside their bounds,
-and native 4-bit history is committed at its full size. These checks verify
-software sequencing and memory handling; panel retention still needs a device
-test on battery with the frontlight enabled.
-A full-screen HQ window must power down without a second GC16 pass; a partial
-window still receives the whole-panel sleep cleanup.
-The suite also checks manual refresh of the retained native AA frame, preserving
-all 4-bit levels. Incomplete native state must reject this path; the fallback
-resync then covers the combined AA pass before fast GL resumes.
-The fast DU closure suite checks all 256 transitions and the production phase
-trimmer: changed pixels receive 13 black or 14 white pulses, retained black
-receives four pulses, and retained white stays neutral. A neutral closing
-scan survives trimming. The independent short DU profile is unchanged.
+The EPDiy adapter suites exercise the production refresh planner, synchronous
+handoff, native frame handling, vendor waveform calls, power-off, CPU restoration,
+error recovery and final sleep ordering. The waveform/packing suites compile
+actual vendor routines under ASan/UBSan and check every DU transition, all GC16
+packing combinations, GL white-tick preservation and all recovery-clear abort
+points. `test_vendor_source.py` checks all 81 installed files (62 SDK engine and 19 CloudZao waveform files) against the pinned
+vendor manifest and confirms that the local timer/conditioning paths are absent.
+The prepared-spatial suite checks cached output against scalar waveform actions
+for all three real vendor animation speeds, both axes/directions and repeated
+or reversed phase progression.
+The submission and vendor-call checks cover native/overlay text AA with quality
+flags, staged grayscale cancellation, and failed Fast/AA draws: none may append
+an automatic clear/GC16 pass or promote the following Fast draw to GC16.
+
+Additional checks:
+
+```sh
+python3 libs/display/epdiy/test/host/test_vendor_source.py
+python3 libs/display/epdiy/test/host/test_s31_transitions.py
+python3 libs/display/epdiy/test/host/test_spatial_prepared.py
+python3 libs/display/epdiy/test/host/test_single_clear.py
+python3 libs/display/epdiy/test/host/test_same_color.py
+python3 libs/hardware/MetalioPlusBoard/test/host/run_vendor_sleep.py
+```
+
+Source and host verification do not establish physical gray retention. A real
+Metalio build and serial/device validation are also required.
 
 For the board-profile and display-probe regression test, follow the
 [XteinkDetect host instructions](../libs/hardware/XteinkDetect/test/host/README.md).
@@ -293,3 +306,8 @@ releasing storage ownership.
 
 Real-device checks must include host sleep/resume, clean eject, slow writes and
 SPI/SDMMC card flush failures.
+
+The INX Metalio native-page regression suites also verify that tight window
+inversion uses the window byte count, and check the consumer's full-panel to
+window cropping and single-commit text/image composition. Run
+`test/metalio_gray16_page/run.py` and `pipeline.py` from the INX repository.

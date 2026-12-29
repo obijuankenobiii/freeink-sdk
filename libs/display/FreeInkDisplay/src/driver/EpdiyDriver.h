@@ -1,26 +1,14 @@
 #pragma once
 
-// Raw-parallel EPD driver via the EPDiy core (libs/display/Epdiy, LGPL-3.0).
-//
-// For panels with no on-glass controller: the S31 LCD peripheral clocks every
-// row from a 4-bpp framebuffer and the board's PMIC makes the rails. EPDiy owns
-// that bus, so usesExternalBus() == true and EpdBus is never brought up.
-//
-// The facade's 1-bpp frame (bit set = white) is expanded into EPDiy's 4-bpp
-// front buffer. EPDiy keeps the previous frame itself, so `prev` is unused.
-// Full clears the glass and draws every pixel from white; Half drives every
-// pixel with GC16 (unchanged ones included, which cleans DU residue); Fast uses
-// the panel's normal 20-phase DU waveform. Grayscale overlays
-// (text anti-aliasing, images) are painted into the same front buffer as dark
-// gray, light gray, and a two-plane true-black selector, then drawn with the
-// vendor's 30-phase non-flashing GL waveform over the B/W base. A 16-level
-// image (displayGray16Image) is mapped into the front buffer and drawn with GC16.
-//
-// Selection: linked only when FREEINK_DRIVER_EPDIY (derived from
-// FREEINK_DEVICE_METALIO_EINK4_PLUS), which also needs the Epdiy and
-// MetalioPlusBoard libraries in lib_deps. The board glue, panel definition and
-// VCOM are currently fixed to the Metalio E-Ink4-Plus; a second EPDiy board
-// would inject them as a config, as LgfxEpdDriver does with LgfxEpdConfig.
+// INX facade for the official SDK-pinned S31 engine and CloudZao waveforms.
+// The engine owns waveform/LUT generation, queue scheduling and LCD/DMA output.
+// This class converts facade buffers, waits for each vendor scan and selects the
+// vendor's Full GC16, extended 24-phase Fast DU, gray GL16 and spatial profiles. Every
+// completed draw ends the vendor panel power session. Sleep parks the bus and
+// removes P05/P14 after touch/SD consumers stop. No local conditioning tables or
+// display power-off timers are installed.
+// The first successful frame after boot uses full GC16 to erase sleep wallpaper,
+// including when the first submitted frame is text AA. It is not repeated later.
 
 #include "PanelDriver.h"
 
@@ -63,21 +51,14 @@ class EpdiyDriver : public PanelDriver {
                                bool factoryMode, uint16_t x, uint16_t y, uint16_t w, uint16_t h) override;
 
   // fast drives the changed pixels; otherwise every pixel (as Half).
+  // Active text-AA modes always use GL16/spatial GL, including quality calls.
+  // Quality gray images use full 16-level GL16 without the GC16 black reset.
   bool supportsGray16Image() const override { return true; }
   bool displayGray16Image(EpdBus& bus, const uint8_t* levels, bool turnOff, bool fast = false) override;
   bool displayGray16ImageWindow(EpdBus& bus, const uint8_t* levels, bool turnOff, bool fast,
                                 uint16_t x, uint16_t y, uint16_t w, uint16_t h) override;
-  // Calibration. paths[l] = {frames toward black from white, frames back
-  // toward white after them, frames toward white that clear the level};
-  // paths[0] (white) holds the top-up for unchanged pixels instead: its first
-  // number is the black frames a pixel that stays black gets, its second the
-  // white frames one that stays white gets, and its third chooses the timing
-  // (0: a level is drawn only after the clearing has ended; nonzero: a pixel
-  // that was white is drawn while the others clear). While set, 16-level images are
-  // drawn with a table built from these: a changed pixel is cleared to white,
-  // then driven to its level. A clean (not fast) image, and the first one after
-  // an every-pixel frame of the built-in table (the boot image, a Half or Full
-  // B/W frame), is drawn from a cleared white screen.
+  // Compatibility API: the unmodified vendor waveforms do not implement the
+  // former local calibration tables, so both methods return false.
   bool setGray16Levels(EpdBus& bus, const uint8_t (*paths)[3]) override;
   bool getGray16Levels(uint8_t (*paths)[3]) const override;
 

@@ -96,108 +96,61 @@ test build in which that corruption occurred, so not an available mode.
 
 ## Display
 
-The panel has no controller. EPDiy (the `libs/display/epdiy` submodule,
-LGPL-3.0; see its `FREEINK.md`) clocks a 4-bit-per-pixel frame out
-of the S31 LCD peripheral, and `EpdiyDriver` expands FreeInk's 1-bit frames
-into it. The driver uses the bus itself (`usesExternalBus()`), so `EpdBus` is
-never brought up.
+The Metalio path restores the complete official SDK-pinned EPDiy engine at
+`76d3793abf81f0bf9a7c1818495cd76d7679314f`, with its full waveform directory
+replaced by CloudZao's original 19-file set at `8c3359f45a3ce88080d84ea584dce69afa112ff4`.
+The original and installed hashes for all 81 source files are recorded in
+`libs/display/epdiy/vendor-metalio.json`. Waveform include paths are relocated;
+the data and algorithms are unchanged. The library build settings match the pinned SDK dependency. Spatial GL prepares
+packed rows before each scan in a temporary PSRAM frame to avoid an observed
+scalar-feed underrun. Its waveform actions, phase count and band delays remain
+unchanged; feeders only copy the packed rows during DMA. Preparation reuses
+cached band pixels when all 256 old/new waveform actions are unchanged. New
+spatial buffers start zeroed; changed bands are converted before their scan.
+Horizontal band spans are calculated once per phase and preparation uses O3. INX uses `EPD_LUT_64K`,
+as the official SDK driver requires for S31; the 1-KB path underruns on this panel.
+INX retains its buffer/API facade and shared I2C owner.
 
-Fetch the submodule before building: `git submodule update --init
-libs/display/epdiy`.
+| Request | Vendor implementation |
+| --- | --- |
+| Full / Half / resync | Complete GC16 |
+| Fast | Extended 24-phase `my_waveform_strong_du()`, changed-pixel DU |
+| Gray overlay | Vendor gray GL16 profile |
+| Spatial text | Vendor spatial GL profile |
+| Native 16-level image | Full 16-level GL16 for quality; vendor GL for fast gray requests |
 
-| Mode | Waveform |
-|---|---|
-| Full | GC16 on every pixel, unchanged ones included; the table drives a pixel that stays white or black through the other color and back, so no separate clear runs |
-| Half | Same as Full |
-| Fast | DU on changed pixels; a change over a quarter of the screen runs GC16 on the changed pixels, because DU leaves a ghost |
-| Grayscale overlay | Two extra grey levels (EPDiy levels 3 and 5) written into the front buffer, drawn with GC16 on the changed pixels |
-| 16-level image | `displayGray16Image()`: GC16 on every pixel, or on the changed pixels when `fast` |
+The vendor engine includes the 192-row prefill, phase scheduler,
+alternating feeder ownership, RISC-V LUT conversion and LCD/DMA handlers.
+Every draw closes its panel power session. The facade waits for the scan before
+INX resumes font/image SD and PSRAM work. No local conditioning pulses, delayed
+power-off timer, neutral settling scan, matrix waveform or calibrated replacement
+table is installed. `setGray16Levels()` and `getGray16Levels()` return false in
+this vendor baseline.
 
-`begin()` does not touch the glass. The first frame after it drives every pixel
-whatever the consumer requests: a differential first frame never drives pixels
-that stay white, which left a ghost of the sleep image. A Fast
-frame that changes nothing is skipped without powering the panel. The TPS65185
-rails are dropped after every frame. Consumers should request Half when leaving
-grey content (a book page): a changed-pixels update left a ghost of the book in
-Home's grey areas.
+Text-AA modes use the vendor 16-level GL16/spatial GL tables, rather than the
+8-gray image profile, even when the native image API is called with
+`fast=false`. Staging a combined grayscale base does not request a resync. A
+failed Fast/AA draw reports the error and powers off, without automatically
+clearing the panel or switching to GC16 on the next Fast draw. GC16 recovery
+remains part of explicit full/resync sessions; startup and requested Full/Half
+refreshes retain GC16. The reader's refresh policy is unchanged.
 
-Grayscale reports `OverlayMasks` with strip uploads. The base must be displayed
-first; the planes are then applied to the front buffer the base left behind,
-since the facade's framebuffer holds the last plane by then. The panel's GC16
-greys are not linear. A flatbed scan of a 16-level ramp put level 3 at about
-22% of the way from black to the paper, level 5 at 40%, level 7 at 62% and level
-10 at 86%. With levels 5 and 10 the light grey nearly matched the paper and text
-looked aliased. Levels 3 and 5 give slightly bold anti-aliasing; 4 and 7 would
-split the range evenly, but the difference needs a magnifier to see. VCOM at
-1200 and 1700 mV gave the same ramp within a few percent.
+Fast DU24 preserves the complete vendor DU sequence, repeating its last driving
+phase four times before the two original closing phases. It is a separate
+profile; the source DU20 and AA waveform builders keep their existing phases.
 
-`supportsGray16Image()` is true. `displayGray16Image()` takes a 4-bpp image
-(0 = white .. 15 = darkest in even steps, left pixel in the high nibble) and
-maps each level to a waveform level through a table interpolated from the ramp
-scan above (`kInkLevel` in `EpdiyDriver.cpp`). A fast turn to the image already
-on the glass draws nothing. 16-level images have not been checked on a physical
-unit.
+The first successful physical frame after boot always uses full GC16, including
+a native/animated text-AA first frame, to erase the retained sleep wallpaper.
+The boot flag is consumed only after success and is never rearmed by later
+Fast/AA failures. Ordinary quality image requests use full GL16; they do not
+select GC16 merely because `fast=false`. Boot/manual/resync cleanup remains
+GC16. No separate blank-screen render is added: GC16 presents the
+requested first frame directly, then subsequent text AA uses GL16/spatial GL.
 
-### Calibrating the 16 levels
-
-`setGray16Levels()` replaces the table 16-level images are drawn with by one
-built from three numbers per level (level 0 = white .. 15 = darkest):
-
-| Number | Meaning |
-|---|---|
-| first | frames pushed toward black, starting from white |
-| second | frames pushed back toward white after those |
-| third | frames pushed toward white to clear a pixel at this level |
-
-Level 0 (white) holds the top-up for unchanged pixels instead: its first number
-is the black frames a pixel that stays black gets on every update, its second
-the white frames one that stays white gets, and its third the timing: 0 draws
-new ink only after old ink has cleared, nonzero draws a pixel that was white
-while the others clear, the two ending together. Freshly driven white is brighter
-than white left alone, so without a top-up the areas a screen change clears
-stand out against the rest. With the table in use a changed pixel is cleared
-to white and then driven to its level and unchanged grays are not driven, so each level's
-appearance depends on its own numbers alone. With nonzero timing, a gray turning
-black (level 15) is the exception: it is driven black directly, ending with the
-clearing like a pixel that was white, so it skips the clear and the redraw. On the
-Metalio E-Ink4-Plus, black reached this way from either edge level measured within
-a point of black drawn from white. A clean (not fast) image is drawn
-from white after one black/white clear cycle. The first image after an every-pixel frame of
-the built-in table (a Full or Half B/W frame, such as a boot splash, a book page or the
-sleep image) is drawn from that frame as recorded instead, because its ink is driven
-deeper than the table's clearing alone reaches: a fast image as an ordinary calibrated
-change from it, a clean image as one clear cycle after which a pixel with ink to show is
-drawn from white and a pixel turning white is cleared from its recorded level (drawing the
-whole change from the record after the clear left pixels whose level matched the old frame
-undrawn, which burned a book page's text into a dithered cover). Measured on the
-Metalio E-Ink4-Plus against a ghost-free photo of the same screen, a redraw from white
-after the clear cycle left a splash's large black areas about 2.5% lighter than its white
-ones and a book page's text faintly darker; the calibrated change cut the splash ghost to
-about 1%, and the clear cycle followed by the change left no visible text. If the last
-frame failed, the glass may not match the record and the image is drawn from white after
-the clear cycle. A table longer than 64 frames is refused.
-`getGray16Levels()` returns the numbers in use, or, before any are set, the
-ones read out of the balanced GC table: its pushes from white to each level and
-the white pushes of its transition back to white (that table also pushes toward
-black before clearing, which this one does not). `setGray16Levels(nullptr)` returns to the built-in table. The
-tuned table does not return each pixel's net drive, so it is a calibration aid
-until its numbers have been checked on the glass.
-
-Three things the S31 needs:
-
-- **CPU at 320 MHz while drawing.** Arduino boots the S31 at 240 MHz, where the
-  two EPDiy line producers cannot keep the LCD stream fed. Consumers raise the
-  clock before drawing (CrossPoint does it in its power manager).
-- **The pixel-pair lookup.** The driver passes `EPD_LUT_64K`, which selects an
-  S31 lookup in `output_common/lut.c`. EPDiy's 1K lookup needs about 37 µs per
-  row here, more than the 34 µs each producer has.
-- **Internal RAM.** The line queues are 104 rows per producer instead of the
-  vendor's 128 (the 192-row prefill needs 96 each); the ~14.6 KB saved pays for
-  the ESP-IDF sleep code (~11 KB of IRAM) the power-off fallback links in.
-
-The bootloader must be built by the same ESP-IDF as the application. With a
-mismatched bootloader core 0 runs about 170 times slower and the panel stream
-fails.
+Sleep stops touch/storage users before the display adapter parks the bus and
+removes P05 then P14, following the current vendor's standby sequence. Physical gray
+retention still needs assessment on the device; a source match does not prove
+retention quality.
 
 ## Touch and keys
 

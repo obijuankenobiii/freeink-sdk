@@ -21,7 +21,6 @@ constexpr const char* TAG = "metalioplus";
 
 // TPS65185 registers.
 constexpr uint8_t TPS_ENABLE = 0x01;
-constexpr uint8_t TPS_ENABLE_VCOM = 0x10;
 constexpr uint8_t TPS_VCOM1 = 0x03;
 constexpr uint8_t TPS_VCOM2 = 0x04;
 constexpr uint8_t TPS_UPSEQ0 = 0x09;
@@ -171,9 +170,6 @@ void boardPowerOff(epd_ctrl_state_t* state) {
   state->ep_mode = false;
   boardSetCtrl(state, &mask);
   esp_rom_delay_us(12);  // E0470A14-AF 6.1: XOE low at least 12 us before the rails drop
-  // Disconnect XSTL from LCD_CAM before removing the rails. Otherwise the
-  // raw panel can keep seeing a drifting start-pulse level while asleep.
-  epd_lcd_start_pulse_hold_low();
   tpsVcomCtrl = false;
   tpsPwrup = false;
   boardSetCtrl(state, &mask);
@@ -187,7 +183,6 @@ bool powerOnOnce(epd_ctrl_state_t* state) {
   const epd_ctrl_state_t mask = {.ep_output_enable = true, .ep_mode = true, .ep_stv = true};
   if (!setOutput(PIN_SCREEN_POWER, true)) return false;
   gpio_set_level(PIN_BORDER, 0);
-  epd_lcd_start_pulse_restore();
   state->ep_output_enable = false;
   state->ep_stv = true;
   state->ep_mode = false;
@@ -271,6 +266,9 @@ void boardDeinit() {
 }
 
 void holdPanelBusForSleepImpl() {
+  // CloudZao PMIC standby: after normal frame power-off, allow the vendor's
+  // 120-ms discharge interval before parking the bus and cutting P05.
+  delay(120);
   // Match the vendor Plus standby sequence: release the LCD peripheral first,
   // then drive every panel bus/control line low and latch it there. This is
   // deliberately separate from boardPowerOff(): power-on retries still need
@@ -284,6 +282,8 @@ void holdPanelBusForSleepImpl() {
     gpio_set_level(pin, 0);
     gpio_hold_en(pin);
   }
+  if (!setOutput(PIN_SCREEN_POWER, false)) { ESP_LOGE(TAG, "vendor sleep P05 cut failed"); return; }
+  if (!setOutput(PIN_RADIO_POWER, false)) ESP_LOGE(TAG, "vendor sleep P14 cut failed");
 }
 
 void boardMeasureVcom(epd_ctrl_state_t* state) { (void)state; }
@@ -312,19 +312,6 @@ const EpdBoardDefinition& epdBoard() { return BOARD; }
 
 bool panelPowerGood() { return tpsOk; }
 
-bool setVcomActive(const bool on) {
-  if (!tpsOk || tpsVcomCtrl == on) return tpsOk;
-  if (on && !tpsWrite(TPS_ENABLE, TPS_ENABLE_ALL_RAILS)) return false;
-  const bool previous = tpsVcomCtrl;
-  tpsVcomCtrl = on;
-  if (!writeTpsLines()) {
-    tpsVcomCtrl = previous;
-    return false;
-  }
-  if (!on && !tpsWrite(TPS_ENABLE, static_cast<uint8_t>(TPS_ENABLE_ALL_RAILS & ~TPS_ENABLE_VCOM))) return false;
-  if (on) delay(2);
-  return true;
-}
 
 void holdPanelBusForSleep() { holdPanelBusForSleepImpl(); }
 
