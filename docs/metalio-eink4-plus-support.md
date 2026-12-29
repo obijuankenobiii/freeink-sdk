@@ -114,7 +114,7 @@ INX retains its buffer/API facade and shared I2C owner.
 | Request | Vendor implementation |
 | --- | --- |
 | Full / Half / resync | Complete GC16 |
-| Fast | Extended 24-phase `my_waveform_strong_du()`, changed-pixel DU |
+| Fast | Preferred old 20-phase cleanup, full-frame DU coverage |
 | Gray overlay | Vendor gray GL16 profile |
 | Spatial text | Vendor spatial GL profile |
 | Native 16-level image | Full 16-level GL16 for quality; vendor GL for fast gray requests |
@@ -122,10 +122,25 @@ INX retains its buffer/API facade and shared I2C owner.
 The vendor engine includes the 192-row prefill, phase scheduler,
 alternating feeder ownership, RISC-V LUT conversion and LCD/DMA handlers.
 Every draw closes its panel power session. The facade waits for the scan before
-INX resumes font/image SD and PSRAM work. No local conditioning pulses, delayed
-power-off timer, neutral settling scan, matrix waveform or calibrated replacement
-table is installed. `setGray16Levels()` and `getGray16Levels()` return false in
-this vendor baseline.
+INX resumes font/image SD and PSRAM work. The shutdown diagnostic reads TPS65185
+DWNSEQ1 and waits for all configured down strobes plus 100 ms of discharge and
+a 20-ms guard before returning (201 ms for default 0xE0). It logs whether the
+chip's REVID/ENABLE/PG/VCOM registers and expander control inputs afterward;
+these are not analog rail-voltage measurements. STV is explicitly pulled low
+before the TPS rails fall; the scan preamble remains responsible for raising it
+on the next draw. Longer testing still showed drift. A combined complete-bus
+reinit/V3P3-cutoff trial then caused hardware power-up failures and was reverted.
+The current trial parks only the completed-scan GPIO pads low, retaining all
+LCD/RMT/DMA resources and the logic supply. Original pad routes reconnect before
+the TPS power-up sequence, matching the vendor start order. Sleep-only resource teardown is unchanged. Long-duration
+physical retention remains under test.
+On the corrected reconnect-before-power build, repeated Fast/GC16/GL16 draws
+succeed and the user confirms clear white throughout a full two-minute idle
+test after browsing and manual refresh. This is the current validated baseline;
+longer-duration and sleep retention remain separate physical checks.
+The preferred old Fast conditioning is
+isolated in its own table. The vendor GC/GL/AA profiles remain independent;
+`setGray16Levels()` and `getGray16Levels()` return false in this vendor baseline.
 
 Text-AA modes use the vendor 16-level GL16/spatial GL tables, rather than the
 8-gray image profile, even when the native image API is called with
@@ -135,9 +150,24 @@ clearing the panel or switching to GC16 on the next Fast draw. GC16 recovery
 remains part of explicit full/resync sessions; startup and requested Full/Half
 refreshes retain GC16. The reader's refresh policy is unchanged.
 
-Fast DU24 preserves the complete vendor DU sequence, repeating its last driving
-phase four times before the two original closing phases. It is a separate
-profile; the source DU20 and AA waveform builders keep their existing phases.
+The user preferred the original mac-ganibo/epdiy `c61789a` cleanup over the
+weaker original vendor DU20 and transition-only DU24 alternatives. Fast again
+uses that exact 20-phase conditioning table with full-frame MODE_DU coverage:
+white-ending transitions gain drive in neutral even phases, unchanged white
+receives ten white pulses and unchanged black receives five black pulses.
+An appended-neutral-phase trial was removed after the user reported a light-gray
+texture. Fast again selects `my_waveform_conditioned_du()` with exactly the old
+20 phases. There is one waveform run and no separate cleanup render. GC/GL/AA
+profiles and sleep bus parking remain unchanged. The light-gray drift
+and texture also occurred after manual GC16 without another refresh. With the
+complete-discharge wait above installed, the user confirms the white background
+stays clear for a 20-second idle observation following Fast browsing and manual
+refresh, then reports very light residual haze. On the subsequent STV-idle-low
+build the user confirms clear white, with the faint haze gone, after Fast
+browsing, manual refresh and 30 seconds untouched. This preserves the preferred
+cleanup; the diagnostic currently adds
+about 0.2 seconds per completed refresh. An I2C response after the wait remains
+recorded and is not interpreted as an analog rail-voltage measurement.
 
 The first successful physical frame after boot always uses full GC16, including
 a native/animated text-AA first frame, to erase the retained sleep wallpaper.

@@ -15,7 +15,7 @@ code=r"""
 #include <cstdio>
 #include <string>
 struct EpdRect{int16_t x,y,width,height;};
-struct EpdWaveform{} MY_WAVEFORM,strongWave,grayWave,spatialWave;
+struct EpdWaveform{} MY_WAVEFORM,vendorWave,grayWave,spatialWave;
 static uint8_t front[8],back[8],diff[16];static bool lines[4];static uint8_t columns[2];
 struct State{uint8_t* front_fb=front;uint8_t* back_fb=back;uint8_t* difference_fb=diff;bool* dirty_lines=lines;uint8_t* dirty_columns=columns;}g_hl;
 enum EpdDrawError{EPD_DRAW_SUCCESS=0,EPD_DRAW_EMPTY_LINE_QUEUE=1,FAILED=2};
@@ -35,7 +35,7 @@ uint32_t getCpuFrequencyMhz(){return cpuMhz;}bool setCpuFrequencyMhz(uint32_t n)
 void xSemaphoreTake(int,int){assert(!locked);locked=true;}void xSemaphoreGive(int){assert(locked);locked=false;}
 const EpdWaveform* my_waveform_wipe_gl(int){return &spatialWave;}
 const EpdWaveform* my_waveform_gray8(){return &grayWave;}
-const EpdWaveform* my_waveform_strong_du(){return &strongWave;}
+const EpdWaveform* my_waveform_conditioned_du(){return &vendorWave;}
 void epd_hl_waveform(State*,const EpdWaveform* w){active=w;}
 void epd_poweron(){assert(locked && cpuMhz==320);rails=true;calls+='+';}
 void epd_poweroff(){assert(locked);rails=false;calls+='-';}
@@ -43,11 +43,12 @@ namespace metalioplus{bool panelPowerGood(){return powerGood;}}
 int epd_width(){return 4;}int epd_height(){return 4;}EpdRect epd_full_screen(){return {0,0,4,4};}
 EpdDrawError result(char call){assert(locked && rails);calls+=call;if(failures){--failures;return FAILED;}memcpy(back,front,8);return EPD_DRAW_SUCCESS;}
 EpdDrawError epd_hl_update_screen(State*,EpdDrawMode m,int){
- assert(m==MODE_DU||m==MODE_GL16);
- assert(active==(m==MODE_DU?&strongWave:g_textAaAnimation?&MY_WAVEFORM:&grayWave));
- return result(m==MODE_DU?'D':'G');
+ assert(m==MODE_GL16);
+ assert(active==(g_textAaAnimation?&MY_WAVEFORM:&grayWave));
+ return result('G');
 }
 EpdDrawError epd_hl_update_screen_full(State*,EpdDrawMode m,int){
+ if(m==MODE_DU){assert(active==&vendorWave);return result('D');}
  assert((m==MODE_GC16 || m==MODE_GL16) && active==&MY_WAVEFORM);
  return result(m==MODE_GC16?'F':'H');
 }

@@ -123,7 +123,7 @@ void draw(Request request) {
   const bool gc16=full && (!request.gray || bootClean || g_resyncPending);
   const EpdWaveform* waveform=full?&MY_WAVEFORM:
       request.gray?(request.spatial?my_waveform_wipe_gl(g_textAaAnimationSpeed):
-                    textAa?&MY_WAVEFORM:my_waveform_gray8()):my_waveform_strong_du();
+                    textAa?&MY_WAVEFORM:my_waveform_gray8()):my_waveform_conditioned_du();
   if(!waveform)waveform=&MY_WAVEFORM;
   epd_hl_waveform(&g_hl,waveform);
   epd_poweron();
@@ -141,6 +141,10 @@ void draw(Request request) {
           static_cast<EpdDrawMode>(MODE_GL16|MODE_SPATIAL_WIPE_GL|MODE_PACKING_1PPB_DIFFERENCE|(orientation<<13)),
           25,nullptr,nullptr,waveform,nullptr);
       if(result==EPD_DRAW_SUCCESS)memcpy(g_hl.back_fb,g_hl.front_fb,epd_width()*epd_height()/2);
+    } else if(!request.gray) {
+      // Full coverage lets the preferred old conditioning reach unchanged
+      // white backgrounds and black text; dirty masks would discard it.
+      result=epd_hl_update_screen_full(&g_hl,MODE_DU,25);
     } else result=epd_hl_update_screen(&g_hl,
             static_cast<EpdDrawMode>((request.gray?MODE_GL16:MODE_DU)),25);
     // A failed Fast/AA draw must not append a clear and GC16 waveform.
@@ -161,7 +165,7 @@ void draw(Request request) {
   g_glassMatchesFront=result==EPD_DRAW_SUCCESS;
   if(g_glassMatchesFront){g_resyncPending=false;g_bootCleanPending=false;}
   INX_SERIAL.printf("[%lu] [METALIO-VENDOR] mode=%s reason=%s waveform_ms=%lld result=0x%x power=off\n",millis(),
-      gc16?"GC16":request.gray?"GL16":"Fast-DU24",bootClean?"boot":full?(request.full?"requested":"resync"):"requested",
+      gc16?"GC16":request.gray?"GL16":"Fast-DU20Clean",bootClean?"boot":full?(request.full?"requested":"resync"):"requested",
       static_cast<long long>((esp_timer_get_time()-start)/1000),unsigned(result));
   if(previousMhz<320)setCpuFrequencyMhz(previousMhz);
   xSemaphoreGive(g_lock);

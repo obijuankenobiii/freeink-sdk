@@ -25,6 +25,7 @@ constexpr uint8_t TPS_VCOM1 = 0x03;
 constexpr uint8_t TPS_VCOM2 = 0x04;
 constexpr uint8_t TPS_UPSEQ0 = 0x09;
 constexpr uint8_t TPS_UPSEQ1 = 0x0A;
+constexpr uint8_t TPS_DWNSEQ1 = 0x0C;
 constexpr uint8_t TPS_PG = 0x0F;
 constexpr uint8_t TPS_REVID = 0x10;
 constexpr uint8_t TPS_ENABLE_ALL_RAILS = 0x3F;
@@ -163,12 +164,47 @@ void boardSetCtrl(epd_ctrl_state_t* state, const epd_ctrl_state_t* const mask) {
   if (mask->ep_output_enable || mask->ep_mode || mask->ep_stv) writeTpsLines();
 }
 
+// TPS65185 sections 8.3.1/8.3.4: all four down strobes precede a further
+// 100-ms active-discharge interval. Do not cut VIN or restart the panel during it.
+uint32_t powerDownWaitMs(uint8_t sequence) {
+  const uint32_t factor = (sequence & 1u) ? 16u : 1u;
+  const uint32_t first = (sequence & 2u) ? 6u : 3u;
+  const uint32_t remaining = (6u << ((sequence >> 2) & 3u)) +
+                             (6u << ((sequence >> 4) & 3u)) +
+                             (6u << ((sequence >> 6) & 3u));
+  return first + factor * remaining + 100u + 20u;
+}
+
+void logPowerDownState(uint8_t sequence, bool sequenceRead, uint32_t waitMs) {
+  uint8_t revision = 0, enable = 0, powerGood = 0, vcomLow = 0, vcomHigh = 0;
+  const bool responded = tpsRead(TPS_REVID, revision);
+  const bool registersRead = responded && tpsRead(TPS_ENABLE, enable) && tpsRead(TPS_PG, powerGood) &&
+                             tpsRead(TPS_VCOM1, vcomLow) && tpsRead(TPS_VCOM2, vcomHigh);
+  uint16_t inputs = 0;
+  const bool inputsRead = readInputs(inputs);
+  // ACK alone does not distinguish standby from active rails. These are
+  // register/pin readbacks, not measurements of the actual panel voltages.
+  Serial.printf("[%lu] [METALIO][POWER-DOWN] downseq1=0x%02x read=%d wait_ms=%lu responded=%d "
+                "revid=0x%02x regs_read=%d enable=0x%02x pg=0x%02x vcom_code=0x%03x "
+                "io_read=%d controls=0x%04x pg_pin=%d supply_pin=%d\n",
+                millis(), sequence, sequenceRead ? 1 : 0, static_cast<unsigned long>(waitMs), responded ? 1 : 0,
+                revision, registersRead ? 1 : 0, enable, powerGood, ((vcomHigh & 1u) << 8) | vcomLow,
+                inputsRead ? 1 : 0, inputs & TPS_LINES, (inputs >> PIN_TPS_PWR_GOOD) & 1u,
+                (inputs >> PIN_SCREEN_POWER) & 1u);
+}
+
 void boardPowerOff(epd_ctrl_state_t* state) {
+  const bool hadPower = tpsWakeup || tpsPwrup || tpsVcomCtrl || tpsOk;
+  uint8_t downSequence = 0xFF;  // Longest sequence if the configured value cannot be read.
+  const bool sequenceRead = hadPower && tpsRead(TPS_DWNSEQ1, downSequence);
   const epd_ctrl_state_t mask = {.ep_output_enable = true, .ep_mode = true, .ep_stv = true};
   state->ep_stv = false;
   state->ep_output_enable = false;
   state->ep_mode = false;
   boardSetCtrl(state, &mask);
+  // LCD scans finish with STV high. boardSetCtrl does not own that GPIO;
+  // park it explicitly so the unpowered gate driver is not left with a high input.
+  gpio_set_level(PIN_SPV, 0);
   esp_rom_delay_us(12);  // E0470A14-AF 6.1: XOE low at least 12 us before the rails drop
   tpsVcomCtrl = false;
   tpsPwrup = false;
@@ -176,10 +212,21 @@ void boardPowerOff(epd_ctrl_state_t* state) {
   delay(1);
   tpsWakeup = false;
   boardSetCtrl(state, &mask);
+  if (hadPower) {
+    const uint32_t waitMs = powerDownWaitMs(downSequence);
+    delay(waitMs);
+    epd_lcd_park_io(true);
+    logPowerDownState(downSequence, sequenceRead, waitMs);
+  } else {
+    epd_lcd_park_io(true);
+  }
   tpsOk = false;
 }
 
 bool powerOnOnce(epd_ctrl_state_t* state) {
+  // Preserve the vendor start order: bus inputs must be restored before the
+  // TPS rails start, rather than waiting for a power-good that never arrives.
+  epd_lcd_park_io(false);
   const epd_ctrl_state_t mask = {.ep_output_enable = true, .ep_mode = true, .ep_stv = true};
   if (!setOutput(PIN_SCREEN_POWER, true)) return false;
   gpio_set_level(PIN_BORDER, 0);
@@ -270,9 +317,8 @@ void holdPanelBusForSleepImpl() {
   // 120-ms discharge interval before parking the bus and cutting P05.
   delay(120);
   // Match the vendor Plus standby sequence: release the LCD peripheral first,
-  // then drive every panel bus/control line low and latch it there. This is
-  // deliberately separate from boardPowerOff(): power-on retries still need
-  // the live LCD bus, while the sleep path never draws again before reboot.
+  // then drive every panel bus/control line low and latch it there. Normal
+  // awake updates retain the live LCD bus for the next power-on.
   for (gpio_num_t pin : BUS_PINS) gpio_hold_dis(pin);
   epd_lcd_deinit();
   for (gpio_num_t pin : BUS_PINS) {

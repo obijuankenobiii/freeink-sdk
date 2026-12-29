@@ -3,10 +3,10 @@
 // INX facade for the official SDK-pinned S31 engine and CloudZao waveforms.
 // The engine owns waveform/LUT generation, queue scheduling and LCD/DMA output.
 // This class converts facade buffers, waits for each vendor scan and selects the
-// vendor's Full GC16, extended 24-phase Fast DU, gray GL16 and spatial profiles. Every
+// Full GC16, restored 20-phase conditioned Fast DU, gray GL16 and spatial profiles. Every
 // completed draw ends the vendor panel power session. Sleep parks the bus and
-// removes P05/P14 after touch/SD consumers stop. No local conditioning tables or
-// display power-off timers are installed.
+// removes P05/P14 after touch/SD consumers stop. Fast conditioning is confined
+// to its separate waveform; display power-off timers are not used.
 // The first successful frame after boot uses full GC16 to erase sleep wallpaper,
 // including when the first submitted frame is text AA. It is not repeated later.
 

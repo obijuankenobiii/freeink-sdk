@@ -166,6 +166,9 @@ python3 libs/display/FreeInkDisplay/test/host/run_epdiy_vendor_du.py
 python3 libs/display/FreeInkDisplay/test/host/run_epdiy_submission.py
 python3 libs/display/epdiy/test/host/test_fast_du_closure.py
 python3 libs/display/epdiy/test/host/test_fast_du24.py
+python3 libs/display/epdiy/test/host/test_fast_du_vendor.py
+python3 libs/display/epdiy/test/host/test_fast_du_conditioning.py
+python3 libs/display/epdiy/test/host/test_lcd_idle_pads.py
 ```
 
 These compile production drivers against recording buses. The Pro suite also
@@ -183,7 +186,9 @@ error recovery and final sleep ordering. The waveform/packing suites compile
 actual vendor routines under ASan/UBSan and check every DU transition, all GC16
 packing combinations, GL white-tick preservation and all recovery-clear abort
 points. `test_vendor_source.py` checks all 81 installed files (62 SDK engine and 19 CloudZao waveform files) against the pinned
-vendor manifest and confirms that the local timer/conditioning paths are absent.
+vendor manifest and confirms that local timer paths are absent. The conditioning
+suite checks the selected Fast table against a frozen hash of the original
+mac-ganibo/epdiy c61789a table; GC/GL/AA profiles remain separate.
 The prepared-spatial suite checks cached output against scalar waveform actions
 for all three real vendor animation speeds, both axes/directions and repeated
 or reversed phase progression.
