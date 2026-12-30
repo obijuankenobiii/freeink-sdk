@@ -190,9 +190,26 @@ points. `test_vendor_source.py` checks all 81 installed files (62 SDK engine and
 vendor manifest and confirms that local timer paths are absent. The conditioning
 suite checks the selected Fast table against a frozen hash of the original
 mac-ganibo/epdiy c61789a table; GC/GL/AA profiles remain separate.
-The prepared-spatial suite checks cached output against scalar waveform actions
-for all three real vendor animation speeds, both axes/directions and repeated
-or reversed phase progression.
+The AA speed suite checks the native two-transition waveform, pulse counts,
+16 target sequences and neutral release scans; original source tables reproduce
+the frozen animation hash. Spatial packing checks dense, text-like and all-white
+input against the scalar waveform across all speeds, both axes/directions,
+release scans and panel-size repeated/reversed frames. Dense, sparse and white
+patterns remain covered after reverting the white-block packing shortcut: it
+passed scalar equivalence and improved timing but the user reported minor gray
+drift. Equal pixel actions do not establish equal physical retention when real
+phase cadence changes. Device timing and optical checks remain required.
+The scalar rollback was rejected for latency. The current trial restores fast
+white-word/block packing while disabling XOE between physical spatial scans.
+The frame-output test checks production GPIO hook, scan-end/abort ordering,
+late-IRQ idempotence and both start sites. The board hook uses only an ISR-safe
+GPIO register write. No ISR I2C/locks/delays or waveform changes are introduced.
+Only Metalio spatial GL enables it. Parallel cached spatial packing is compared
+against scalar output and sequential preparation for every tested phase, axis,
+direction and dense/sparse/white pattern, with two actual host threads. Workers
+own contiguous 64-byte-aligned row ranges. The job test checks the production
+prep/scan barrier and both timeout owners. Tests do not establish retention;
+device speed, gray stability and AA appearance remain required.
 The submission and vendor-call checks cover native/overlay text AA with quality
 flags, staged grayscale cancellation, and failed Fast/AA draws: none may append
 an automatic clear/GC16 pass or promote the following Fast draw to GC16.
@@ -203,10 +220,26 @@ Additional checks:
 python3 libs/display/epdiy/test/host/test_vendor_source.py
 python3 libs/display/epdiy/test/host/test_s31_transitions.py
 python3 libs/display/epdiy/test/host/test_spatial_prepared.py
+python3 libs/display/epdiy/test/host/test_balanced_feed.py
+python3 libs/display/epdiy/test/host/test_frame_output.py
+python3 libs/display/epdiy/test/host/test_spatial_jobs.py
 python3 libs/display/epdiy/test/host/test_single_clear.py
 python3 libs/display/epdiy/test/host/test_same_color.py
 python3 libs/hardware/MetalioPlusBoard/test/host/run_vendor_sleep.py
+python3 libs/hardware/MetalioPlusBoard/test/host/run_idle_diagnostics.py
 ```
+
+The balanced-feed test runs production row-claim helpers, ring-queue operations
+and ISR reads in a discrete-event scan model. It checks exact row order, bounded
+fixed prefill and shared post-start ownership. Synthetic asymmetric-load cases
+reproduce fixed-ownership underruns and complete with shared claims, while real
+aggregate overload still fails. These load profiles are test scenarios, not
+measurements of hardware timing. Device speed, input and retention remain required.
+
+The idle-diagnostic test checks read-only PMIC/expander/GPIO snapshots at
+15/60/180 seconds after a draw, nonblocking display-lock acquisition, per-draw
+schedule reset and failed-read behavior. These are software state/readbacks,
+not physical rail measurements or a gray-retention test.
 
 Source and host verification do not establish physical gray retention. A real
 Metalio build and serial/device validation are also required.

@@ -27,6 +27,8 @@ class EpdiyDriver : public PanelDriver {
   // Recondition the completed native image without replacing its AA pixels
   // with the facade's 1-bpp frame. False when no completed image is retained.
   bool refreshRetainedFrame();
+  // Read-only diagnostic at 15/60/180 seconds after a completed refresh.
+  void pollIdleDiagnostics();
   void display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) override;
   bool supportsAsyncDisplay() const override;
   bool asyncDisplayBusy() const override;

@@ -15,12 +15,13 @@ code=r"""
 #include <cstdio>
 #include <string>
 struct EpdRect{int16_t x,y,width,height;};
-struct EpdWaveform{} MY_WAVEFORM,vendorWave,grayWave,spatialWave;
+struct EpdWaveform{} MY_WAVEFORM,vendorWave,grayWave,spatialWave,aaWave;
 static uint8_t front[8],back[8],diff[16];static bool lines[4];static uint8_t columns[2];
 struct State{uint8_t* front_fb=front;uint8_t* back_fb=back;uint8_t* difference_fb=diff;bool* dirty_lines=lines;uint8_t* dirty_columns=columns;}g_hl;
 enum EpdDrawError{EPD_DRAW_SUCCESS=0,EPD_DRAW_EMPTY_LINE_QUEUE=1,FAILED=2};
-enum EpdDrawMode{MODE_DU=1,MODE_GC16=2,MODE_GL16=5,MODE_EQUALIZE_BLACK=0x10000,MODE_SPATIAL_WIPE_GL=0x1000,MODE_PACKING_1PPB_DIFFERENCE=0x40};
+enum EpdDrawMode{MODE_DU=1,MODE_GC16=2,MODE_GL16=5,MODE_EQUALIZE_BLACK=0x20000,MODE_BALANCED_FEED=0x10000,MODE_SPATIAL_WIPE_GL=0x1000,MODE_PACKING_1PPB_DIFFERENCE=0x40};
 struct Request{bool full,gray,spatial;};
+static uint32_t g_idleDiagnosticAt=0;static uint8_t g_idleDiagnosticStep=0;
 static bool g_bootCleanPending=false,g_resyncPending=false,g_glassMatchesFront=true,g_textAaWipeReverse=false;
 static uint8_t g_textAaAnimation=0,g_textAaAnimationSpeed=1;
 static int g_lock=1;constexpr int portMAX_DELAY=-1;
@@ -34,6 +35,7 @@ unsigned long millis(){return 0;}int64_t esp_timer_get_time(){return 0;}
 uint32_t getCpuFrequencyMhz(){return cpuMhz;}bool setCpuFrequencyMhz(uint32_t n){if(!boostReady)return false;cpuMhz=n;return true;}
 void xSemaphoreTake(int,int){assert(!locked);locked=true;}void xSemaphoreGive(int){assert(locked);locked=false;}
 const EpdWaveform* my_waveform_wipe_gl(int){return &spatialWave;}
+const EpdWaveform* my_waveform_text_aa_none(){return &aaWave;}
 const EpdWaveform* my_waveform_gray8(){return &grayWave;}
 const EpdWaveform* my_waveform_conditioned_du(){return &vendorWave;}
 void epd_hl_waveform(State*,const EpdWaveform* w){active=w;}
@@ -44,10 +46,11 @@ int epd_width(){return 4;}int epd_height(){return 4;}EpdRect epd_full_screen(){r
 EpdDrawError result(char call){assert(locked && rails);calls+=call;if(failures){--failures;return FAILED;}memcpy(back,front,8);return EPD_DRAW_SUCCESS;}
 EpdDrawError epd_hl_update_screen(State*,EpdDrawMode m,int){
  assert(m==MODE_GL16);
- assert(active==(g_textAaAnimation?&MY_WAVEFORM:&grayWave));
+ assert(!g_textAaAnimation && active==&grayWave);
  return result('G');
 }
 EpdDrawError epd_hl_update_screen_full(State*,EpdDrawMode m,int){
+ if(m==(MODE_GL16|MODE_BALANCED_FEED) && g_textAaAnimation==3 && !g_bootCleanPending){assert(active==&aaWave);return result('A');}
  if(m==MODE_DU){assert(active==&vendorWave);return result('D');}
  assert((m==MODE_GC16 || m==MODE_GL16) && active==&MY_WAVEFORM);
  return result(m==MODE_GC16?'F':'H');
@@ -77,10 +80,10 @@ int main(){
  reset();failures=3;draw({true,false,false});assert(calls=="+FC-+C-" && !g_glassMatchesFront);
  for(uint8_t animation=1;animation<=3;++animation) {
    reset();g_textAaAnimation=animation;g_resyncPending=true;
-   draw({true,true,animation!=3});assert(calls==(animation==3?"+G-":"+S-") && !g_resyncPending);
+   draw({true,true,animation!=3});assert(calls==(animation==3?"+A-":"+S-") && !g_resyncPending);
    calls.clear();failures=1;draw({false,true,animation!=3});
-   assert(calls==(animation==3?"+G-":"+S-") && !g_glassMatchesFront && !g_resyncPending);
-   calls.clear();draw({false,true,animation!=3});assert(calls==(animation==3?"+G-":"+S-"));
+   assert(calls==(animation==3?"+A-":"+S-") && !g_glassMatchesFront && !g_resyncPending);
+   calls.clear();draw({false,true,animation!=3});assert(calls==(animation==3?"+A-":"+S-"));
  }
  for(uint8_t speed=0;speed<3;++speed) {
    reset();g_textAaAnimationSpeed=speed;g_textAaAnimation=1;
@@ -94,7 +97,7 @@ int main(){
    draw({false,animation!=0,animation==1 || animation==2});
    assert(calls=="+F-" && !g_bootCleanPending && !g_resyncPending);
    calls.clear();draw({false,animation!=0,animation==1 || animation==2});
-   assert(calls==(animation==0?"+D-":animation==3?"+G-":"+S-"));
+   assert(calls==(animation==0?"+D-":animation==3?"+A-":"+S-"));
  }
  reset();g_bootCleanPending=true;powerGood=false;draw({false,false,false});
  assert(calls=="+-" && g_bootCleanPending);

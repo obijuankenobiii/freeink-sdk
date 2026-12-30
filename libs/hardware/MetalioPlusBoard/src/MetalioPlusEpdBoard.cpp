@@ -6,6 +6,10 @@
 #include <driver/gpio.h>
 #include <esp_log.h>
 #include <esp_rom_sys.h>
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+#include <hal/gpio_ll.h>
+#include <soc/gpio_struct.h>
+#endif
 
 extern "C" {
 #include <epd_display.h>
@@ -359,7 +363,35 @@ const EpdBoardDefinition& epdBoard() { return BOARD; }
 bool panelPowerGood() { return tpsOk; }
 
 
+void logPanelIdleDiagnostics(uint32_t ageMs) {
+  uint8_t enable=0,pg=0;
+  uint16_t inputs=0,latch=0,config=0;
+  // An idle TPS can stop acknowledging after WAKEUP drops. Do not probe or
+  // wake it for diagnostics: the expander latch is authoritative for requests.
+  const bool e=tpsWakeup && tpsRead(TPS_ENABLE,enable);
+  const bool p=tpsWakeup && tpsRead(TPS_PG,pg);
+  const bool i=readInputs(inputs),l=readRegister(2,latch),c=readRegister(6,config);
+  // Output-latch register bits, not input samples (some outputs disable input).
+  const uint64_t pins=static_cast<uint64_t>(GPIO.out.val) |
+                      (static_cast<uint64_t>(GPIO.out1.val)<<32);
+  const uint64_t directions=static_cast<uint64_t>(GPIO.enable.val) |
+                            (static_cast<uint64_t>(GPIO.enable1.val)<<32);
+  uint64_t mask=0;for(gpio_num_t pin:BUS_PINS)mask|=uint64_t(1)<<pin;
+  Serial.printf("[%lu] [METALIO-IDLE] age_ms=%lu tps_read=%d/%d enable=0x%02x pg=0x%02x "
+      "tca_read=%d/%d/%d inputs=0x%04x latch=0x%04x config=0x%04x "
+      "pins_high=0x%llx pins_output=0x%llx requested=%d%d%d\n",
+      millis(),static_cast<unsigned long>(ageMs),e,p,enable,pg,i,l,c,inputs,latch,config,
+      static_cast<unsigned long long>(pins&mask),static_cast<unsigned long long>(directions&mask),
+      tpsWakeup,tpsPwrup,tpsVcomCtrl);
+}
+
 void holdPanelBusForSleep() { holdPanelBusForSleepImpl(); }
 
 }  // namespace metalioplus
 }  // namespace freeink
+
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+extern "C" void IRAM_ATTR epd_metalio_frame_output(bool active) {
+  gpio_ll_set_level(&GPIO, freeink::metalioplus::PIN_XOE, active ? 1 : 0);
+}
+#endif

@@ -26,6 +26,8 @@ const EpdBoardDefinition& epdBoard();
 
 // True after the last epd_poweron() brought the TPS65185 rails up.
 bool panelPowerGood();
+// Read-only snapshot; caller holds the display lock while the panel is idle.
+void logPanelIdleDiagnostics(uint32_t ageMs);
 
 // Stop LCD_CAM and park every raw EPD bus line low before light/deep sleep.
 // The Plus panel has no controller-side sleep command; leaving any LCD_CAM

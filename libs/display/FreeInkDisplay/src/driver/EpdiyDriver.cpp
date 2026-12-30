@@ -25,6 +25,9 @@ namespace {
 constexpr const char* TAG="epdiy_vendor";
 bool g_started=false,g_glassMatchesFront=false,g_basePending=false,g_resyncPending=false;
 bool g_bootCleanPending=true;
+uint32_t g_idleDiagnosticAt=0;
+uint8_t g_idleDiagnosticStep=0;
+
 EpdiyHighlevelState g_hl={};
 uint32_t g_expand[256];
 uint8_t *g_lsb=nullptr,*g_msb=nullptr;
@@ -106,7 +109,10 @@ void finish() {}
 // Adapt host buffers and select the vendor waveform/mode. Spatial conversion
 // finishes before DMA scans; the waveform actions and band sequence stay intact.
 void draw(Request request) {
+  INX_SERIAL.printf("[%lu] [METALIO-TRACE] request full=%d gray=%d spatial=%d aa=%u\n",
+                    millis(),request.full,request.gray,request.spatial,unsigned(g_textAaAnimation));
   xSemaphoreTake(g_lock,portMAX_DELAY);
+  INX_SERIAL.printf("[%lu] [METALIO-TRACE] locked power-on begin\n",millis());
   const uint32_t previousMhz=getCpuFrequencyMhz();
   if(previousMhz<320 && !setCpuFrequencyMhz(320)) {
     g_glassMatchesFront=false;
@@ -123,10 +129,11 @@ void draw(Request request) {
   const bool gc16=full && (!request.gray || bootClean || g_resyncPending);
   const EpdWaveform* waveform=full?&MY_WAVEFORM:
       request.gray?(request.spatial?my_waveform_wipe_gl(g_textAaAnimationSpeed):
-                    textAa?&MY_WAVEFORM:my_waveform_gray8()):my_waveform_conditioned_du();
+                    textAa?my_waveform_text_aa_none():my_waveform_gray8()):my_waveform_conditioned_du();
   if(!waveform)waveform=&MY_WAVEFORM;
   epd_hl_waveform(&g_hl,waveform);
   epd_poweron();
+  INX_SERIAL.printf("[%lu] [METALIO-TRACE] power-on done good=%d\n",millis(),metalioplus::panelPowerGood());
   EpdDrawError result=EPD_DRAW_EMPTY_LINE_QUEUE;
   const int64_t start=esp_timer_get_time();
   if(metalioplus::panelPowerGood()) {
@@ -145,6 +152,11 @@ void draw(Request request) {
       // Full coverage lets the preferred old conditioning reach unchanged
       // white backgrounds and black text; dirty masks would discard it.
       result=epd_hl_update_screen_full(&g_hl,MODE_DU,25);
+    } else if(textAa) {
+      // Keep same-color conditioning: dirty masks would skip white margins
+      // and unchanged text. Balance post-prefill rows across the two existing
+      // feeders so the core handling LCD interrupts cannot drain its own FIFO.
+      result=epd_hl_update_screen_full(&g_hl,static_cast<EpdDrawMode>(MODE_GL16|MODE_BALANCED_FEED),25);
     } else result=epd_hl_update_screen(&g_hl,
             static_cast<EpdDrawMode>((request.gray?MODE_GL16:MODE_DU)),25);
     // A failed Fast/AA draw must not append a clear and GC16 waveform.
@@ -162,6 +174,13 @@ void draw(Request request) {
     }
   }
   epd_poweroff();
+#if defined(CONFIG_IDF_TARGET_ESP32S31)
+  if(textAa && !request.spatial && !full) {
+    int core0=0,core1=0;epd_get_feed_balance(&core0,&core1);
+    INX_SERIAL.printf("[%lu] [METALIO-FEED] core_rows=%d/%d result=0x%x\n",millis(),core0,core1,unsigned(result));
+  }
+#endif
+  g_idleDiagnosticAt=millis();g_idleDiagnosticStep=0;
   g_glassMatchesFront=result==EPD_DRAW_SUCCESS;
   if(g_glassMatchesFront){g_resyncPending=false;g_bootCleanPending=false;}
   INX_SERIAL.printf("[%lu] [METALIO-VENDOR] mode=%s reason=%s waveform_ms=%lld result=0x%x power=off\n",millis(),
@@ -198,6 +217,16 @@ void EpdiyDriver::begin(EpdBus&) {
 void EpdiyDriver::deepSleep(EpdBus&) {
   finish();if(!g_started)return;
   xSemaphoreTake(g_lock,portMAX_DELAY);epd_poweroff();metalioplus::holdPanelBusForSleep();xSemaphoreGive(g_lock);
+}
+void EpdiyDriver::pollIdleDiagnostics() {
+  if(!g_started || !g_idleDiagnosticAt || g_idleDiagnosticStep>=3)return;
+  const uint32_t waits[]={15000,60000,180000};
+  if(millis()-g_idleDiagnosticAt<waits[g_idleDiagnosticStep])return;
+  if(xSemaphoreTake(g_lock,0)!=pdTRUE)return;
+  const uint32_t age=millis()-g_idleDiagnosticAt;
+  metalioplus::logPanelIdleDiagnostics(age);
+  ++g_idleDiagnosticStep;
+  xSemaphoreGive(g_lock);
 }
 void EpdiyDriver::requestResync(uint8_t){g_resyncPending=true;}
 void EpdiyDriver::skipInitialResync(){}
