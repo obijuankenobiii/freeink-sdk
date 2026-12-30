@@ -138,9 +138,15 @@ On the corrected reconnect-before-power build, repeated Fast/GC16/GL16 draws
 succeed and the user confirms clear white throughout a full two-minute idle
 test after browsing and manual refresh. This is the current validated baseline;
 longer-duration and sleep retention remain separate physical checks.
-The preferred old Fast conditioning is
-isolated in its own table. The vendor GC/GL/AA profiles remain independent;
-`setGray16Levels()` and `getGray16Levels()` return false in this vendor baseline.
+
+Animated text-AA speed slots use the former Fast profile as the new Slow.
+Slow/Normal/Fast run 45/39/34 local phases (54/48/43 scans with ten-band
+staggering). Normal/Fast omit six/eleven all-neutral leading phases from the
+from-white GL section, retaining every erase/gray drive action and all closing
+holds. Slow matches the previous Fast table byte-for-byte. The subsequent
+shorter-erase/wider-band speed trial was reverted after reported text ghosting.
+Ordinary B/W Fast cleanup, per-phase scan timing and working power/GPIO shutdown
+behavior stay unchanged.
 
 Text-AA modes use the vendor 16-level GL16/spatial GL tables, rather than the
 8-gray image profile, even when the native image API is called with

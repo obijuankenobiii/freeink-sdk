@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Test the INX adapter's production calls into the complete vendor engine."""
 from pathlib import Path
-import subprocess,tempfile
+import os,subprocess,tempfile
 source=(Path(__file__).resolve().parents[2]/'src/driver/EpdiyDriver.cpp').read_text()
 def function(sig):
  a=source.index(sig);b=source.index('{',a)+1;depth=1
@@ -82,6 +82,10 @@ int main(){
    assert(calls==(animation==3?"+G-":"+S-") && !g_glassMatchesFront && !g_resyncPending);
    calls.clear();draw({false,true,animation!=3});assert(calls==(animation==3?"+G-":"+S-"));
  }
+ for(uint8_t speed=0;speed<3;++speed) {
+   reset();g_textAaAnimationSpeed=speed;g_textAaAnimation=1;
+   draw({false,true,true});assert(calls=="+S-");
+ }
  reset();powerGood=false;draw({false,false,false});assert(calls=="+-" && !g_glassMatchesFront);
  reset();boostReady=false;draw({false,false,false});assert(calls.empty() && !locked && !g_glassMatchesFront);
  boostReady=true;draw({false,false,false});assert(calls=="+D-");
@@ -105,4 +109,4 @@ int main(){
 with tempfile.TemporaryDirectory(prefix='epdiy-vendor-adapter-') as tmp:
  p=Path(tmp);(p/'test.cpp').write_text(code)
  subprocess.run(['c++','-std=c++20','-Wall','-Wextra','-Werror','-fsanitize=address,undefined',str(p/'test.cpp'),'-o',str(p/'test')],check=True)
- subprocess.run([str(p/'test')],check=True)
+ subprocess.run([str(p/'test')],check=True,env={**os.environ,'UBSAN_OPTIONS':'halt_on_error=1'})

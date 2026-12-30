@@ -169,6 +169,7 @@ python3 libs/display/epdiy/test/host/test_fast_du24.py
 python3 libs/display/epdiy/test/host/test_fast_du_vendor.py
 python3 libs/display/epdiy/test/host/test_fast_du_conditioning.py
 python3 libs/display/epdiy/test/host/test_lcd_idle_pads.py
+python3 libs/display/epdiy/test/host/test_animation_speed.py
 ```
 
 These compile production drivers against recording buses. The Pro suite also
