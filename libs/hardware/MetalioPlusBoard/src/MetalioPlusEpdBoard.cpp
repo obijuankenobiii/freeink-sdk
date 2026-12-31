@@ -33,6 +33,7 @@ constexpr uint8_t TPS_DWNSEQ1 = 0x0C;
 constexpr uint8_t TPS_PG = 0x0F;
 constexpr uint8_t TPS_REVID = 0x10;
 constexpr uint8_t TPS_ENABLE_ALL_RAILS = 0x3F;
+constexpr uint8_t TPS_ENABLE_LOGIC = 0x20;
 constexpr uint8_t TPS_PG_ALL_GOOD = 0xFA;
 // Power-up order and delays used by the vendor firmware.
 constexpr uint8_t TPS_UPSEQ0_VALUE = 0xE4;
@@ -197,6 +198,18 @@ void logPowerDownState(uint8_t sequence, bool sequenceRead, uint32_t waitMs) {
                 (inputs >> PIN_SCREEN_POWER) & 1u);
 }
 
+void disablePanelLogicAfterDischarge() {
+  uint8_t enable = 0, powerGood = 0;
+  // Called only after the configured HV discharge and all-low pad parking.
+  // An already sleeping TPS needs no write. Never cut logic on unknown/live HV.
+  if (!tpsRead(TPS_ENABLE, enable) || !tpsRead(TPS_PG, powerGood)) return;
+  if ((enable & 0x1F) != 0 || (powerGood & TPS_PG_ALL_GOOD) != 0) return;
+  if ((enable & TPS_ENABLE_LOGIC) != 0 &&
+      !tpsWrite(TPS_ENABLE, enable & ~TPS_ENABLE_LOGIC)) {
+    ESP_LOGE(TAG, "TPS65185 logic switch disable failed");
+  }
+}
+
 void boardPowerOff(epd_ctrl_state_t* state) {
   const bool hadPower = tpsWakeup || tpsPwrup || tpsVcomCtrl || tpsOk;
   uint8_t downSequence = 0xFF;  // Longest sequence if the configured value cannot be read.
@@ -220,6 +233,7 @@ void boardPowerOff(epd_ctrl_state_t* state) {
     const uint32_t waitMs = powerDownWaitMs(downSequence);
     delay(waitMs);
     epd_lcd_park_io(true);
+    disablePanelLogicAfterDischarge();
     logPowerDownState(downSequence, sequenceRead, waitMs);
   } else {
     epd_lcd_park_io(true);
@@ -228,9 +242,6 @@ void boardPowerOff(epd_ctrl_state_t* state) {
 }
 
 bool powerOnOnce(epd_ctrl_state_t* state) {
-  // Preserve the vendor start order: bus inputs must be restored before the
-  // TPS rails start, rather than waiting for a power-good that never arrives.
-  epd_lcd_park_io(false);
   const epd_ctrl_state_t mask = {.ep_output_enable = true, .ep_mode = true, .ep_stv = true};
   if (!setOutput(PIN_SCREEN_POWER, true)) return false;
   gpio_set_level(PIN_BORDER, 0);
@@ -250,6 +261,10 @@ bool powerOnOnce(epd_ctrl_state_t* state) {
     ESP_LOGE(TAG, "TPS65185 does not answer at 0x%02X", TPS65185_ADDR);
     return false;
   }
+  // Restore panel logic while HV is still off, then reconnect the retained
+  // LCD/RMT pad routes before PWRUP. Do not wait until after HV power-good.
+  if (!tpsWrite(TPS_ENABLE, TPS_ENABLE_LOGIC)) return false;
+  epd_lcd_park_io(false);
   if (!tpsWrite(TPS_UPSEQ0, TPS_UPSEQ0_VALUE) || !tpsWrite(TPS_UPSEQ1, TPS_UPSEQ1_VALUE)) {
     ESP_LOGE(TAG, "TPS65185 power-up sequence write failed");
     return false;

@@ -15,12 +15,12 @@ code=r"""
 #include <cstdio>
 #include <string>
 struct EpdRect{int16_t x,y,width,height;};
-struct EpdWaveform{} MY_WAVEFORM,vendorWave,grayWave,spatialWave,aaWave;
+struct EpdWaveform{} MY_WAVEFORM,vendorWave,fastControlWave,grayWave,spatialWave,aaWave;
 static uint8_t front[8],back[8],diff[16];static bool lines[4];static uint8_t columns[2];
 struct State{uint8_t* front_fb=front;uint8_t* back_fb=back;uint8_t* difference_fb=diff;bool* dirty_lines=lines;uint8_t* dirty_columns=columns;}g_hl;
 enum EpdDrawError{EPD_DRAW_SUCCESS=0,EPD_DRAW_EMPTY_LINE_QUEUE=1,FAILED=2};
 enum EpdDrawMode{MODE_DU=1,MODE_GC16=2,MODE_GL16=5,MODE_EQUALIZE_BLACK=0x20000,MODE_BALANCED_FEED=0x10000,MODE_SPATIAL_WIPE_GL=0x1000,MODE_PACKING_1PPB_DIFFERENCE=0x40};
-struct Request{bool full,gray,spatial;};
+struct Request{bool full,gray,spatial;const EpdRect* window=nullptr;};
 static uint32_t g_idleDiagnosticAt=0;static uint8_t g_idleDiagnosticStep=0;
 static bool g_bootCleanPending=false,g_resyncPending=false,g_glassMatchesFront=true,g_textAaWipeReverse=false;
 static uint8_t g_textAaAnimation=0,g_textAaAnimationSpeed=1;
@@ -38,6 +38,7 @@ const EpdWaveform* my_waveform_wipe_gl(int){return &spatialWave;}
 const EpdWaveform* my_waveform_text_aa_none(){return &aaWave;}
 const EpdWaveform* my_waveform_gray8(){return &grayWave;}
 const EpdWaveform* my_waveform_conditioned_du(){return &vendorWave;}
+const EpdWaveform* my_waveform_fast_paper_finish(){return &fastControlWave;}
 void epd_hl_waveform(State*,const EpdWaveform* w){active=w;}
 void epd_poweron(){assert(locked && cpuMhz==320);rails=true;calls+='+';}
 void epd_poweroff(){assert(locked);rails=false;calls+='-';}
@@ -45,13 +46,14 @@ namespace metalioplus{bool panelPowerGood(){return powerGood;}}
 int epd_width(){return 4;}int epd_height(){return 4;}EpdRect epd_full_screen(){return {0,0,4,4};}
 EpdDrawError result(char call){assert(locked && rails);calls+=call;if(failures){--failures;return FAILED;}memcpy(back,front,8);return EPD_DRAW_SUCCESS;}
 EpdDrawError epd_hl_update_screen(State*,EpdDrawMode m,int){
+ if(m==MODE_DU){assert(active==&fastControlWave);return result('B');}
  assert(m==MODE_GL16);
  assert(!g_textAaAnimation && active==&grayWave);
  return result('G');
 }
 EpdDrawError epd_hl_update_screen_full(State*,EpdDrawMode m,int){
  if(m==(MODE_GL16|MODE_BALANCED_FEED) && g_textAaAnimation==3 && !g_bootCleanPending){assert(active==&aaWave);return result('A');}
- if(m==MODE_DU){assert(active==&vendorWave);return result('D');}
+ if(m==MODE_DU){assert(active==&fastControlWave);return result('D');}
  assert((m==MODE_GC16 || m==MODE_GL16) && active==&MY_WAVEFORM);
  return result(m==MODE_GC16?'F':'H');
 }
@@ -64,6 +66,10 @@ void reset(){calls.clear();g_bootCleanPending=false;g_resyncPending=false;g_glas
 int main(){
  for(int i=0;i<25;++i){reset();memset(front,i,8);draw({false,false,false});assert(calls=="+D-" && !rails && !locked && cpuMhz==80 && memcmp(front,back,8)==0);}
  reset();draw({true,false,false});assert(calls=="+F-");
+ EpdRect window={1,2,2,1};reset();draw({false,false,false,&window});assert(calls=="+B-");
+ reset();g_bootCleanPending=true;draw({false,false,false,&window});assert(calls=="+F-");
+ reset();g_resyncPending=true;draw({false,false,false,&window});assert(calls=="+F-");
+ reset();failures=1;draw({false,false,false,&window});assert(calls=="+B-" && !g_glassMatchesFront);
  reset();draw({true,true,false});assert(calls=="+H-");
  reset();failures=1;draw({true,true,false});assert(calls=="+H-" && !g_glassMatchesFront);
  calls.clear();draw({true,true,false});assert(calls=="+H-" && g_glassMatchesFront);

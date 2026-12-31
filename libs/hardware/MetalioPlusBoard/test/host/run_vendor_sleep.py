@@ -18,7 +18,7 @@ constexpr int PIN_TPS_PWR_GOOD=7;
 constexpr uint16_t TPS_LINES=7;
 constexpr uint8_t TPS_DWNSEQ1=12,TPS_REVID=16,TPS_ENABLE=1,TPS_PG=15,TPS_VCOM1=3,TPS_VCOM2=4;
 constexpr uint8_t TPS_UPSEQ0=9,TPS_UPSEQ1=10,TPS_UPSEQ0_VALUE=0xE4,TPS_UPSEQ1_VALUE=0x55;
-constexpr uint8_t TPS_ENABLE_ALL_RAILS=0x3F;
+constexpr uint8_t TPS_ENABLE_ALL_RAILS=0x3F,TPS_ENABLE_LOGIC=0x20,TPS_PG_ALL_GOOD=0xFA;
 bool tpsVcomCtrl=true,tpsPwrup=true,tpsWakeup=true,tpsOk=true,lcd=true,lcdBusParked=false;
 bool screenSupply=true,logicSupply=true,biasGood=true,held[64]={};
 bool sequenceOk=true,responds=true,failEnableRead=false,failPgRead=false,failDisableWrite=false,failPowerGood=false;
@@ -43,11 +43,11 @@ void epd_lcd_deinit(){assert(lcd);expectDischarged();lcd=false;++deinits;}
 void epd_lcd_park_io(bool parked){
  assert(lcd);
  if(parked){expectDischarged();for(int pin:BUS_PINS)levels[pin]=0;}
- else{assert(!biasGood && logicSupply && !tpsWakeup && !tpsPwrup);levels[PIN_SPV]=levels[PIN_XSTL]=levels[PIN_XLE]=1;}
+ else{assert(!biasGood && logicSupply && tpsWakeup && !tpsPwrup);levels[PIN_SPV]=levels[PIN_XSTL]=levels[PIN_XLE]=1;}
  lcdBusParked=parked;
 }
 bool setOutput(uint8_t p,bool high){
- if(high){assert(p==PIN_SCREEN_POWER && !lcdBusParked);screenSupply=true;return true;}
+ if(high){assert(p==PIN_SCREEN_POWER);screenSupply=true;return true;}
  assert((p==PIN_SCREEN_POWER || p==PIN_RADIO_POWER) && !lcd);
  expectLow();for(int pin:BUS_PINS)assert(held[pin]);screenSupply=false;return true;
 }
@@ -57,7 +57,7 @@ bool writeTpsLines(){
   assert(levels[PIN_XOE]==0 && levels[PIN_MODE]==0);
   if(!tpsWakeup)assert(levels[PIN_SPV]==0);
   biasGood=false;pgReg=0;enableReg&=0x20;
- }else{biasGood=true;pgReg=0xFA;enableReg|=0x1F;}
+ }else{assert(logicSupply && !lcdBusParked);biasGood=true;pgReg=0xFA;enableReg|=0x1F;}
  return true;
 }
 bool tpsRead(uint8_t reg,uint8_t& out){
@@ -72,15 +72,24 @@ bool tpsRead(uint8_t reg,uint8_t& out){
  return true;
 }
 bool tpsWrite(uint8_t reg,uint8_t value){
- assert(tpsWakeup && lcd);
- if(reg==TPS_ENABLE){assert(value==0x3F && !lcdBusParked);enableReg=value;logicSupply=true;}
+ assert(lcd);
+ if(reg==TPS_ENABLE){
+  if(value==0){
+   expectDischarged();expectLow();assert(!biasGood && lcdBusParked);
+   if(failDisableWrite)return false;
+   ++switchWrites;logicSupply=false;
+  }else if(value==TPS_ENABLE_LOGIC){
+   assert(tpsWakeup && !tpsPwrup && !biasGood);logicSupply=true;
+  }else{assert(value==0x3F && tpsWakeup && !lcdBusParked && logicSupply);}
+  enableReg=value;
+ }
  else assert(reg==TPS_UPSEQ0 || reg==TPS_UPSEQ1 || reg==TPS_VCOM1 || reg==TPS_VCOM2);
  return true;
 }
 bool waitPowerGoodPin(uint32_t){return biasGood;}
 bool waitRailsGood(uint32_t){return biasGood && logicSupply && !failPowerGood;}
 """
-for sig in ['uint32_t powerDownWaitMs(','void logPowerDownState(','void boardSetCtrl(',
+for sig in ['uint32_t powerDownWaitMs(','void logPowerDownState(','void disablePanelLogicAfterDischarge(','void boardSetCtrl(',
             'void boardPowerOff(','bool powerOnOnce(','void holdPanelBusForSleepImpl()']:
  code+=fn(sig)
 code+=r"""
@@ -98,22 +107,30 @@ int main(){
   if(trial==0)reset();if(trial==1)reset(0,141);if(trial==2)reset(0xFF,2430);if(trial==3)reset(0,2430,false);
   if(trial==4){reset();responds=false;}
   boardPowerOff(&control);
-  assert(lcd && logicSupply && !biasGood && !tpsOk && screenSupply && !switchWrites && !deinits);
+  assert(lcd && logicSupply==(trial==4) && !biasGood && !tpsOk && screenSupply && switchWrites==(trial==4?0:1) && !deinits);
   assert(levels[PIN_SPV]==0 && levels[PIN_XOE]==0 && levels[PIN_MODE]==0);
   assert(us==12+(1+expectedWait)*1000);
-  auto before=us;auto readsBefore=reads;boardPowerOff(&control);
-  assert(us==before+1012 && reads==readsBefore && !deinits && !switchWrites);
+  auto before=us;auto readsBefore=reads;auto writesBefore=switchWrites;boardPowerOff(&control);
+  assert(us==before+1012 && reads==readsBefore && !deinits && switchWrites==writesBefore);
   holdPanelBusForSleepImpl();assert(!screenSupply && deinits==1);expectLow();
  }
  reset();
  for(int frame=0;frame<25;++frame){
-  offStart=us;boardPowerOff(&control);assert(lcd && lcdBusParked && logicSupply && !deinits && !switchWrites);expectLow();
-  assert(powerOnOnce(&control));assert(lcd && !lcdBusParked && logicSupply && !deinits && !switchWrites);
+  offStart=us;boardPowerOff(&control);assert(lcd && lcdBusParked && !logicSupply && !deinits && switchWrites==frame+1);expectLow();
+  assert(powerOnOnce(&control));assert(lcd && !lcdBusParked && logicSupply && !deinits && switchWrites==frame+1);
   assert(levels[PIN_XOE]==1);
  }
  offStart=us;boardPowerOff(&control);failPowerGood=true;
- assert(!powerOnOnce(&control) && !lcdBusParked && !deinits && !switchWrites);
- std::puts("Pad-only idle: full discharge and low signals; 25 vendor-order reconnect-before-power cycles; LCD/logic retained; sleep-only deinit and failures passed");
+ assert(!powerOnOnce(&control) && !lcdBusParked && !deinits && switchWrites==26);
+ // Unknown/live rails or a failed write must leave the logic switch alone.
+ for(int failure=0;failure<5;++failure){
+  reset();offStart=us;us=12+(1+expectedWait)*1000;biasGood=false;lcdBusParked=true;
+  for(int pin:BUS_PINS)levels[pin]=0;
+  enableReg=failure==3?0x21:0x20;pgReg=failure==4?0x80:0;
+  failEnableRead=failure==0;failPgRead=failure==1;failDisableWrite=failure==2;
+  disablePanelLogicAfterDischarge();assert(logicSupply && !switchWrites);
+ }
+ std::puts("Logic-off idle: full discharge/all-low before logic cutoff; 25 restart cycles restore logic and pads before HV; LCD resources retained; failed-read/write/live-HV guards and sleep passed");
 }
 """
 with tempfile.TemporaryDirectory(prefix='metalio-idle-off-') as tmp:

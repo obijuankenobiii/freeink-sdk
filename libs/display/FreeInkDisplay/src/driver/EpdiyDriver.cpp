@@ -35,7 +35,7 @@ constexpr uint8_t kGrayDark=3,kGrayLight=5;
 uint8_t g_textAaAnimation=0,g_textAaAnimationSpeed=1;
 bool g_textAaWipeReverse=false;
 SemaphoreHandle_t g_lock=nullptr;
-struct Request {bool full;bool gray;bool spatial;};
+struct Request {bool full;bool gray;bool spatial;const EpdRect* window=nullptr;};
 void buildExpandTable() {
   for (int b = 0; b < 256; ++b) {
     uint32_t out = 0;
@@ -129,7 +129,7 @@ void draw(Request request) {
   const bool gc16=full && (!request.gray || bootClean || g_resyncPending);
   const EpdWaveform* waveform=full?&MY_WAVEFORM:
       request.gray?(request.spatial?my_waveform_wipe_gl(g_textAaAnimationSpeed):
-                    textAa?my_waveform_text_aa_none():my_waveform_gray8()):my_waveform_conditioned_du();
+                    textAa?my_waveform_text_aa_none():my_waveform_gray8()):my_waveform_fast_paper_finish();
   if(!waveform)waveform=&MY_WAVEFORM;
   epd_hl_waveform(&g_hl,waveform);
   epd_poweron();
@@ -148,6 +148,12 @@ void draw(Request request) {
           static_cast<EpdDrawMode>(MODE_GL16|MODE_SPATIAL_WIPE_GL|MODE_PACKING_1PPB_DIFFERENCE|(orientation<<13)),
           25,nullptr,nullptr,waveform,nullptr);
       if(result==EPD_DRAW_SUCCESS)memcpy(g_hl.back_fb,g_hl.front_fb,epd_width()*epd_height()/2);
+    } else if(request.window) {
+      // Keep the proven full-height gate scan. Cropped row starts can report
+      // success without visibly placing a short popup on this panel. Only
+      // window pixels changed in front_fb, so dirty masks still leave the
+      // surrounding image undriven and retain its native gray history.
+      result=epd_hl_update_screen(&g_hl,MODE_DU,25);
     } else if(!request.gray) {
       // Full coverage lets the preferred old conditioning reach unchanged
       // white backgrounds and black text; dirty masks would discard it.
@@ -184,7 +190,7 @@ void draw(Request request) {
   g_glassMatchesFront=result==EPD_DRAW_SUCCESS;
   if(g_glassMatchesFront){g_resyncPending=false;g_bootCleanPending=false;}
   INX_SERIAL.printf("[%lu] [METALIO-VENDOR] mode=%s reason=%s waveform_ms=%lld result=0x%x power=off\n",millis(),
-      gc16?"GC16":request.gray?"GL16":"Fast-DU20Clean",bootClean?"boot":full?(request.full?"requested":"resync"):"requested",
+      gc16?"GC16":request.gray?"GL16":waveform==my_waveform_conditioned_du()?"Fast-DU20Clean":"Fast-DU20Paper4",bootClean?"boot":full?(request.full?"requested":"resync"):"requested",
       static_cast<long long>((esp_timer_get_time()-start)/1000),unsigned(result));
   if(previousMhz<320)setCpuFrequencyMhz(previousMhz);
   xSemaphoreGive(g_lock);
@@ -232,6 +238,33 @@ void EpdiyDriver::requestResync(uint8_t){g_resyncPending=true;}
 void EpdiyDriver::skipInitialResync(){}
 bool EpdiyDriver::refreshRetainedFrame(){finish();if(!g_started || !g_glassMatchesFront || g_basePending)return false;draw({true,false,false});return g_glassMatchesFront;}
 void EpdiyDriver::display(EpdBus&,const uint8_t* fb,const uint8_t*,RefreshMode mode,bool){finish();Request r;if(prepare(fb,mode,r))draw(r);}
+void EpdiyDriver::displayWindow(EpdBus&,const uint8_t* fb,const uint8_t*,uint16_t x,uint16_t y,
+                                uint16_t w,uint16_t h,bool) {
+  finish();const auto geom=geometry();
+  if(!g_started || !fb || !w || !h || x>=geom.width || y>=geom.height ||
+      w>geom.width-x || h>geom.height-y)return;
+  // A cancelled staged gray base has not reached the glass. Start from the
+  // completed native image, preserving its gray pixels outside this window.
+  if(g_basePending)memcpy(g_hl.front_fb,g_hl.back_fb,geom.width*geom.height/2);
+  bool changed=false;
+  for(uint32_t row=y;row<y+h;++row)for(uint32_t col=x;col<x+w;++col) {
+    const uint32_t pixel=row*geom.width+col;
+    const uint8_t level=(fb[pixel/8]&(0x80>>(pixel&7)))?15:0;
+    uint8_t& pair=g_hl.front_fb[pixel/2];
+    const uint8_t next=(pixel&1)?static_cast<uint8_t>((pair&15)|(level<<4)):
+                                               static_cast<uint8_t>((pair&240)|level);
+    changed|=pair!=next;pair=next;
+  }
+  g_basePending=false;
+  if(!changed && g_glassMatchesFront && !g_bootCleanPending && !g_resyncPending)return;
+  const EpdRect area={static_cast<int16_t>(x),static_cast<int16_t>(y),
+                      static_cast<int16_t>(w),static_cast<int16_t>(h)};
+  // Unknown glass must first finish a whole-frame draw. Boot/explicit resync
+  // retain their existing GC16 policy; a failed Fast never adds a GC16 flash.
+  const bool bounded=g_glassMatchesFront && !g_bootCleanPending && !g_resyncPending;
+  INX_SERIAL.printf("[%lu] [METALIO-WINDOW] x=%u y=%u w=%u h=%u bounded=%d\n",millis(),x,y,w,h,bounded);
+  draw({false,false,false,bounded?&area:nullptr});
+}
 // Complete the vendor scan before returning to INX and its SD/PSRAM work.
 bool EpdiyDriver::supportsAsyncDisplay() const{return false;}
 bool EpdiyDriver::asyncDisplayBusy() const{return false;}

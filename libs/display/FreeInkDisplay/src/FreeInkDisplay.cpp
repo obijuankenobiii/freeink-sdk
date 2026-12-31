@@ -943,6 +943,24 @@ void FreeInkDisplay::displayWindow(uint16_t x, uint16_t y, uint16_t w, uint16_t 
   _shadowValid = false;
 #else
   _driver->displayWindow(_bus, frameBuffer, frameBufferActive, x, y, w, h, turnOffScreen);
+#if FREEINK_DRIVER_EPDIY
+  if (_driver == &epdiyDriver() && frameBuffer && frameBufferActive && w && h &&
+      x < getDisplayWidth() && y < getDisplayHeight() && w <= getDisplayWidth() - x &&
+      h <= getDisplayHeight() - y) {
+    // Window draws do not swap buffers. Keep the facade's completed baseline
+    // in step, without publishing unrelated edits outside the actual window.
+    const uint32_t stride = getDisplayWidth() / 8;
+    for (uint32_t row = y; row < y + h; ++row) {
+      for (uint32_t col = x / 8; col <= (x + w - 1) / 8; ++col) {
+        uint8_t mask = 0xFF;
+        if (col == x / 8) mask &= 0xFFu >> (x & 7);
+        if (col == (x + w - 1) / 8) mask &= 0xFFu << (7 - ((x + w - 1) & 7));
+        const uint32_t offset = row * stride + col;
+        frameBufferActive[offset] = (frameBufferActive[offset] & ~mask) | (frameBuffer[offset] & mask);
+      }
+    }
+  }
+#endif
 #endif
 }
 

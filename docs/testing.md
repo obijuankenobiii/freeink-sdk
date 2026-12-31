@@ -164,10 +164,12 @@ python3 libs/display/FreeInkDisplay/test/host/run_e1001.py
 python3 libs/display/FreeInkDisplay/test/host/run_epdiy_handoff.py
 python3 libs/display/FreeInkDisplay/test/host/run_epdiy_vendor_du.py
 python3 libs/display/FreeInkDisplay/test/host/run_epdiy_submission.py
+python3 libs/display/FreeInkDisplay/test/host/run_epdiy_window.py
 python3 libs/display/epdiy/test/host/test_fast_du_closure.py
 python3 libs/display/epdiy/test/host/test_fast_du24.py
 python3 libs/display/epdiy/test/host/test_fast_du_vendor.py
 python3 libs/display/epdiy/test/host/test_fast_du_conditioning.py
+python3 libs/display/epdiy/test/host/test_fast_white_repeat.py
 python3 libs/display/epdiy/test/host/test_lcd_idle_pads.py
 python3 libs/display/epdiy/test/host/test_animation_speed.py
 ```
@@ -183,13 +185,26 @@ the drivers included in each harness.
 
 The EPDiy adapter suites exercise the production refresh planner, synchronous
 handoff, native frame handling, vendor waveform calls, power-off, CPU restoration,
-error recovery and final sleep ordering. The waveform/packing suites compile
+error recovery and final sleep ordering. The window suite checks bounded native
+conversion, retained grays, odd bit/nibble edges, repeated updates, unchanged and
+invalid inputs, staged-base cancellation and fallback policies. It also checks
+facade baseline updates in dual-buffer mode and shadow invalidation in single-
+buffer mode. Metalio window requests retain the full-height gate scan with
+dirty-pixel DU masks; the vendor-call test must not route them through cropped
+row-start scanning. Physical retention and concurrent audio still need device checks.
+The waveform/packing suites compile
 actual vendor routines under ASan/UBSan and check every DU transition, all GC16
 packing combinations, GL white-tick preservation and all recovery-clear abort
 points. `test_vendor_source.py` checks all 81 installed files (62 SDK engine and 19 CloudZao waveform files) against the pinned
 vendor manifest and confirms that local timer paths are absent. The conditioning
 suite checks the selected Fast table against a frozen hash of the original
 mac-ganibo/epdiy c61789a table; GC/GL/AA profiles remain separate.
+A Fast-only bounded-paper diagnostic preserves all 255 other transitions
+from that preferred table and uses four white-to-white pulses at 12/14/16/18
+instead of ten. Its
+suite checks every action, both device flags, immutable AA reference, cached
+PSRAM allocation and allocation-failure fallback. It does not establish that
+white reinforcement causes the physical drift.
 The AA speed suite checks the native two-transition waveform, pulse counts,
 16 target sequences and neutral release scans; original source tables reproduce
 the frozen animation hash. Spatial packing checks dense, text-like and all-white
@@ -240,6 +255,11 @@ The idle-diagnostic test checks read-only PMIC/expander/GPIO snapshots at
 15/60/180 seconds after a draw, nonblocking display-lock acquisition, per-draw
 schedule reset and failed-read behavior. These are software state/readbacks,
 not physical rail measurements or a gray-retention test.
+
+The Metalio board shutdown test covers full discharge and all-low pad parking
+before panel-logic cutoff, retained LCD/RMT resources across 25 restart cycles,
+logic restoration and pad reconnect before HV, failed read/write and live-rail
+guards, repeated power-off and sleep-only resource teardown.
 
 Source and host verification do not establish physical gray retention. A real
 Metalio build and serial/device validation are also required.
