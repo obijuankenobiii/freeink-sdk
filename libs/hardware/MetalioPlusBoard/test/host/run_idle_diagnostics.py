@@ -24,6 +24,7 @@ code = r'''
 #include <cstdint>
 #include <cstdio>
 #include <initializer_list>
+#include <atomic>
 using gpio_num_t=int;
 constexpr int BUS_PINS[]={8,9,10,11,12,13,14,15,16,17,18,19,4,35,37,40};
 constexpr int TPS_ENABLE=1,TPS_PG=15;
@@ -33,6 +34,7 @@ struct{Reg out{0},out1{0},enable{0xffffffff},enable1{0xffffffff};}GPIO;
 uint32_t now=1000;
 unsigned long millis(){return now;}
 bool g_started=true,available=true,held=false,readOk=true;
+std::atomic<bool> g_shutdownBusy{false};
 uint32_t g_idleDiagnosticAt=1000;
 uint8_t g_idleDiagnosticStep=0;
 int g_lock=1,reads=0,snapshots=0,prints=0;
@@ -54,6 +56,8 @@ code += function(driver, 'void EpdiyDriver::pollIdleDiagnostics(')
 code += r'''
 int main(){
  EpdiyDriver driver;
+ g_shutdownBusy=true;now=181000;driver.pollIdleDiagnostics();assert(!reads&&!held);
+ g_shutdownBusy=false;
  for(uint32_t age:{0,14999}){now=1000+age;driver.pollIdleDiagnostics();assert(!reads);}
  for(uint32_t age:{15000,60000,180000}){
   now=1000+age;available=false;driver.pollIdleDiagnostics();int previous=reads;

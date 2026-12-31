@@ -183,7 +183,7 @@ bit-banged panel probe. The checks cover transfer
 sequences, grayscale uploads, refresh lifecycle, and power-state behavior for
 the drivers included in each harness.
 
-The EPDiy adapter suites exercise the production refresh planner, synchronous
+The EPDiy adapter suites exercise the production refresh planner, scan-complete
 handoff, native frame handling, vendor waveform calls, power-off, CPU restoration,
 error recovery and final sleep ordering. The window suite checks bounded native
 conversion, retained grays, odd bit/nibble edges, repeated updates, unchanged and
@@ -192,6 +192,15 @@ facade baseline updates in dual-buffer mode and shadow invalidation in single-
 buffer mode. Metalio window requests retain the full-height gate scan with
 dirty-pixel DU masks; the vendor-call test must not route them through cropped
 row-start scanning. Physical retention and concurrent audio still need device checks.
+The handoff suite runs the production Fast draw and shutdown worker on two real
+host threads. The complete scan still runs before return; only the unchanged
+power-off/discharge is deferred. It checks 25 cycles, native frame ownership,
+task-owned mutexes, next-frame and sleep joins, no duplicate completion, boot,
+Full, failed Fast and blocking fallbacks, plus semaphore/task/PM-lock failures.
+No-light-sleep protection spans the handoff when power management is enabled.
+The worker has a 6 KiB internal task stack and is confined to the EPDiy driver;
+other display backends allocate no worker. This can overlap host rendering/input
+with discharge, but does not shorten the waveform or the physical power cycle.
 The waveform/packing suites compile
 actual vendor routines under ASan/UBSan and check every DU transition, all GC16
 packing combinations, GL white-tick preservation and all recovery-clear abort
@@ -222,7 +231,8 @@ GPIO register write. No ISR I2C/locks/delays or waveform changes are introduced.
 Only Metalio spatial GL enables it. Parallel cached spatial packing is compared
 against scalar output and sequential preparation for every tested phase, axis,
 direction and dense/sparse/white pattern, with two actual host threads. Workers
-own contiguous 64-byte-aligned row ranges. The job test checks the production
+claim cache-line-aligned row tiles; a delayed-worker case lets the other worker
+pack the entire frame. The job test checks the production
 prep/scan barrier and both timeout owners. Tests do not establish retention;
 device speed, gray stability and AA appearance remain required.
 The submission and vendor-call checks cover native/overlay text AA with quality
@@ -236,8 +246,11 @@ python3 libs/display/epdiy/test/host/test_vendor_source.py
 python3 libs/display/epdiy/test/host/test_s31_transitions.py
 python3 libs/display/epdiy/test/host/test_spatial_prepared.py
 python3 libs/display/epdiy/test/host/test_balanced_feed.py
+python3 libs/display/epdiy/test/host/test_balanced_validation.py
 python3 libs/display/epdiy/test/host/test_frame_output.py
 python3 libs/display/epdiy/test/host/test_spatial_jobs.py
+python3 libs/display/epdiy/test/host/test_spatial_memory.py
+python3 libs/display/epdiy/test/host/test_queue_lease.py
 python3 libs/display/epdiy/test/host/test_single_clear.py
 python3 libs/display/epdiy/test/host/test_same_color.py
 python3 libs/hardware/MetalioPlusBoard/test/host/run_vendor_sleep.py
@@ -250,6 +263,29 @@ fixed prefill and shared post-start ownership. Synthetic asymmetric-load cases
 reproduce fixed-ownership underruns and complete with shared claims, while real
 aggregate overload still fails. These load profiles are test scenarios, not
 measurements of hardware timing. Device speed, input and retention remain required.
+The vendor adapter check requires balanced feeding for animated AA in both axes,
+both directions and all three speeds, while preserving its waveform and shutdown
+calls. This keeps the animated path on the same shared-row policy as non-animated
+AA when I2S output temporarily occupies one feeder's core.
+The draw-entry test exercises the production request validator too: spatial and
+balanced flags may be combined, while cropped, offset, windowed and incorrectly
+packed balanced requests remain rejected.
+The spatial-memory test compiles production allocation and release for Metalio
+and generic targets, checking LUT reset on reuse, no heap fallback for the
+Metalio hot tables, dimension bounds, and frame-allocation failure cleanup.
+On S31, verify the linked/live hot-table pointers are in HP SRAM (`0x2f…`),
+not LP SRAM (`0x2e…`); both satisfy the broad internal-memory capability.
+The spatial pixel test also runs production tile dispatch with a delayed second
+worker, comparing all output pixels across speeds,
+axes, directions and neutral release phases. These checks preserve unchanged
+bands but do not establish physical performance or retention.
+
+The Metalio queue-lease test compiles the production allocator, queue operations
+and update-entry rollback. It checks no retained idle scan rows, 100 complete
+lease cycles, exact row data through ring wrap, either queue allocation failing,
+cleanup/recovery and release ordering after callbacks/output stop and feeder
+joins. Real-device checks must include repeated Fast/AA updates with audio and
+internal free-heap readings while idle and during refresh.
 
 The idle-diagnostic test checks read-only PMIC/expander/GPIO snapshots at
 15/60/180 seconds after a draw, nonblocking display-lock acquisition, per-draw

@@ -6,10 +6,12 @@
 #include <esp32-hal-cpu.h>
 #include <esp_heap_caps.h>
 #include <esp_timer.h>
+#include <esp_pm.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
 #include <freertos/task.h>
 #include <Logging.h>
+#include <atomic>
 #include <cstring>
 extern "C" {
 #include <epdiy.h>
@@ -36,6 +38,33 @@ uint8_t g_textAaAnimation=0,g_textAaAnimationSpeed=1;
 bool g_textAaWipeReverse=false;
 SemaphoreHandle_t g_lock=nullptr;
 struct Request {bool full;bool gray;bool spatial;const EpdRect* window=nullptr;};
+
+struct DrawCompletion {
+  const char* mode;
+  const char* reason;
+  int64_t powerOnStart, scanStart, scanEnd;
+  EpdDrawError result;
+};
+TaskHandle_t g_shutdownTask=nullptr;
+SemaphoreHandle_t g_shutdownDone=nullptr;
+std::atomic<bool> g_shutdownBusy{false};
+bool g_shutdownPending=false;
+DrawCompletion g_shutdownJob{};
+#if defined(CONFIG_PM_ENABLE) && CONFIG_PM_ENABLE
+esp_pm_lock_handle_t g_shutdownPmLock=nullptr;
+#endif
+bool acquireShutdownPmLock() {
+#if defined(CONFIG_PM_ENABLE) && CONFIG_PM_ENABLE
+  return g_shutdownPmLock && esp_pm_lock_acquire(g_shutdownPmLock)==ESP_OK;
+#else
+  return true;
+#endif
+}
+void releaseShutdownPmLock() {
+#if defined(CONFIG_PM_ENABLE) && CONFIG_PM_ENABLE
+  esp_pm_lock_release(g_shutdownPmLock);
+#endif
+}
 void buildExpandTable() {
   for (int b = 0; b < 256; ++b) {
     uint32_t out = 0;
@@ -105,10 +134,59 @@ bool overlayGrayArea(uint16_t x, uint16_t y, uint16_t width, uint16_t height, co
   return any;
 }
 
-void finish() {}
+void finish() {
+  if(!g_shutdownPending)return;
+  xSemaphoreTake(g_shutdownDone,portMAX_DELAY);
+  g_shutdownPending=false;
+}
+void completeDraw(const DrawCompletion& completion) {
+  const int64_t powerOffEnd=esp_timer_get_time();
+  g_idleDiagnosticAt=millis();g_idleDiagnosticStep=0;
+  INX_SERIAL.printf("[%lu] [METALIO-VENDOR] mode=%s reason=%s waveform_ms=%lld power_on_ms=%lld shutdown_ms=%lld total_ms=%lld result=0x%x power=off\n",millis(),
+      completion.mode,completion.reason,
+      static_cast<long long>((completion.scanEnd-completion.scanStart)/1000),
+      static_cast<long long>((completion.scanStart-completion.powerOnStart)/1000),
+      static_cast<long long>((powerOffEnd-completion.scanEnd)/1000),
+      static_cast<long long>((powerOffEnd-completion.powerOnStart)/1000),unsigned(completion.result));
+}
+void shutdownWorker(void*) {
+  for(;;) {
+    ulTaskNotifyTake(pdTRUE,portMAX_DELAY);
+    // This task acquires and releases its own mutex. Never transfer a held
+    // FreeRTOS mutex between tasks (priority inheritance requires its owner).
+    xSemaphoreTake(g_lock,portMAX_DELAY);
+    epd_poweroff();
+    completeDraw(g_shutdownJob);
+    xSemaphoreGive(g_lock);
+    releaseShutdownPmLock();
+    g_shutdownBusy.store(false,std::memory_order_release);
+    xSemaphoreGive(g_shutdownDone);
+  }
+}
+void beginShutdownWorker() {
+#if defined(CONFIG_PM_ENABLE) && CONFIG_PM_ENABLE
+  // The facade's per-call PM lock ends when displayStart returns. Keep the
+  // same no-light-sleep protection until the deferred discharge completes.
+  if(esp_pm_lock_create(ESP_PM_NO_LIGHT_SLEEP,0,"epd_shutdown",&g_shutdownPmLock)!=ESP_OK)return;
+#endif
+  g_shutdownDone=xSemaphoreCreateBinary();
+  if(!g_shutdownDone) {
+#if defined(CONFIG_PM_ENABLE) && CONFIG_PM_ENABLE
+    esp_pm_lock_delete(g_shutdownPmLock);g_shutdownPmLock=nullptr;
+#endif
+    return;
+  }
+  // No scan runs on this task. Audio retains its higher playback priority.
+  if(xTaskCreatePinnedToCore(shutdownWorker,"epd_shutdown",6144,nullptr,3,&g_shutdownTask,0)!=pdPASS) {
+    vSemaphoreDelete(g_shutdownDone);g_shutdownDone=nullptr;g_shutdownTask=nullptr;
+#if defined(CONFIG_PM_ENABLE) && CONFIG_PM_ENABLE
+    esp_pm_lock_delete(g_shutdownPmLock);g_shutdownPmLock=nullptr;
+#endif
+  }
+}
 // Adapt host buffers and select the vendor waveform/mode. Spatial conversion
 // finishes before DMA scans; the waveform actions and band sequence stay intact.
-void draw(Request request) {
+void draw(Request request, bool deferShutdown=false) {
   INX_SERIAL.printf("[%lu] [METALIO-TRACE] request full=%d gray=%d spatial=%d aa=%u\n",
                     millis(),request.full,request.gray,request.spatial,unsigned(g_textAaAnimation));
   xSemaphoreTake(g_lock,portMAX_DELAY);
@@ -132,6 +210,7 @@ void draw(Request request) {
                     textAa?my_waveform_text_aa_none():my_waveform_gray8()):my_waveform_fast_paper_finish();
   if(!waveform)waveform=&MY_WAVEFORM;
   epd_hl_waveform(&g_hl,waveform);
+  const int64_t powerOnStart=esp_timer_get_time();
   epd_poweron();
   INX_SERIAL.printf("[%lu] [METALIO-TRACE] power-on done good=%d\n",millis(),metalioplus::panelPowerGood());
   EpdDrawError result=EPD_DRAW_EMPTY_LINE_QUEUE;
@@ -145,7 +224,11 @@ void draw(Request request) {
       const bool vertical=g_textAaAnimation==1;
       const unsigned orientation=vertical?(g_textAaWipeReverse?2:1):(g_textAaWipeReverse?0:3);
       result=epd_draw_base(area,g_hl.difference_fb,area,
-          static_cast<EpdDrawMode>(MODE_GL16|MODE_SPATIAL_WIPE_GL|MODE_PACKING_1PPB_DIFFERENCE|(orientation<<13)),
+          // Audio output also runs on core 1. After the fixed prefill, let
+          // either feeder supply the next packed row instead of waiting for
+          // the core temporarily servicing I2S.
+          static_cast<EpdDrawMode>(MODE_GL16|MODE_SPATIAL_WIPE_GL|MODE_BALANCED_FEED|
+                                   MODE_PACKING_1PPB_DIFFERENCE|(orientation<<13)),
           25,nullptr,nullptr,waveform,nullptr);
       if(result==EPD_DRAW_SUCCESS)memcpy(g_hl.back_fb,g_hl.front_fb,epd_width()*epd_height()/2);
     } else if(request.window) {
@@ -179,21 +262,34 @@ void draw(Request request) {
       if(result==EPD_DRAW_SUCCESS)result=epd_hl_update_screen_from_white(&g_hl,MODE_GC16,25);
     }
   }
-  epd_poweroff();
+  const int64_t scanEnd=esp_timer_get_time();
+  const DrawCompletion completion={
+      gc16?"GC16":request.gray?"GL16":waveform==my_waveform_conditioned_du()?"Fast-DU20Clean":"Fast-DU20Paper4",
+      bootClean?"boot":full?(request.full?"requested":"resync"):"requested",
+      powerOnStart,start,scanEnd,result};
+  const bool deferred=deferShutdown && g_shutdownTask && !full && !request.gray && !request.window &&
+                      result==EPD_DRAW_SUCCESS && acquireShutdownPmLock();
+  if(!deferred) {
+    epd_poweroff();
+    completeDraw(completion);
+  }
 #if defined(CONFIG_IDF_TARGET_ESP32S31)
-  if(textAa && !request.spatial && !full) {
+  if(textAa && !full) {
     int core0=0,core1=0;epd_get_feed_balance(&core0,&core1);
-    INX_SERIAL.printf("[%lu] [METALIO-FEED] core_rows=%d/%d result=0x%x\n",millis(),core0,core1,unsigned(result));
+    INX_SERIAL.printf("[%lu] [METALIO-FEED] core_rows=%d/%d spatial=%d result=0x%x\n",
+                      millis(),core0,core1,request.spatial,unsigned(result));
   }
 #endif
-  g_idleDiagnosticAt=millis();g_idleDiagnosticStep=0;
   g_glassMatchesFront=result==EPD_DRAW_SUCCESS;
   if(g_glassMatchesFront){g_resyncPending=false;g_bootCleanPending=false;}
-  INX_SERIAL.printf("[%lu] [METALIO-VENDOR] mode=%s reason=%s waveform_ms=%lld result=0x%x power=off\n",millis(),
-      gc16?"GC16":request.gray?"GL16":waveform==my_waveform_conditioned_du()?"Fast-DU20Clean":"Fast-DU20Paper4",bootClean?"boot":full?(request.full?"requested":"resync"):"requested",
-      static_cast<long long>((esp_timer_get_time()-start)/1000),unsigned(result));
+  if(deferred) {
+    g_shutdownJob=completion;
+    g_shutdownPending=true;
+    g_shutdownBusy.store(true,std::memory_order_release);
+  }
   if(previousMhz<320)setCpuFrequencyMhz(previousMhz);
   xSemaphoreGive(g_lock);
+  if(deferred)xTaskNotifyGive(g_shutdownTask);
 }
 bool prepare(const uint8_t* fb,RefreshMode mode,Request& request) {
   if(!g_started || !fb)return false;
@@ -218,6 +314,7 @@ void EpdiyDriver::begin(EpdBus&) {
   epd_hl_set_all_white(&g_hl);
   memset(g_hl.back_fb,0xFF,epd_width()*epd_height()/2);
   g_started=true;
+  beginShutdownWorker();
 
 }
 void EpdiyDriver::deepSleep(EpdBus&) {
@@ -225,13 +322,14 @@ void EpdiyDriver::deepSleep(EpdBus&) {
   xSemaphoreTake(g_lock,portMAX_DELAY);epd_poweroff();metalioplus::holdPanelBusForSleep();xSemaphoreGive(g_lock);
 }
 void EpdiyDriver::pollIdleDiagnostics() {
-  if(!g_started || !g_idleDiagnosticAt || g_idleDiagnosticStep>=3)return;
-  const uint32_t waits[]={15000,60000,180000};
-  if(millis()-g_idleDiagnosticAt<waits[g_idleDiagnosticStep])return;
+  if(!g_started || g_shutdownBusy.load(std::memory_order_acquire))return;
   if(xSemaphoreTake(g_lock,0)!=pdTRUE)return;
-  const uint32_t age=millis()-g_idleDiagnosticAt;
-  metalioplus::logPanelIdleDiagnostics(age);
-  ++g_idleDiagnosticStep;
+  const uint32_t waits[]={15000,60000,180000};
+  if(g_idleDiagnosticAt && g_idleDiagnosticStep<3 && millis()-g_idleDiagnosticAt>=waits[g_idleDiagnosticStep]) {
+    const uint32_t age=millis()-g_idleDiagnosticAt;
+    metalioplus::logPanelIdleDiagnostics(age);
+    ++g_idleDiagnosticStep;
+  }
   xSemaphoreGive(g_lock);
 }
 void EpdiyDriver::requestResync(uint8_t){g_resyncPending=true;}
@@ -265,13 +363,16 @@ void EpdiyDriver::displayWindow(EpdBus&,const uint8_t* fb,const uint8_t*,uint16_
   INX_SERIAL.printf("[%lu] [METALIO-WINDOW] x=%u y=%u w=%u h=%u bounded=%d\n",millis(),x,y,w,h,bounded);
   draw({false,false,false,bounded?&area:nullptr});
 }
-// Complete the vendor scan before returning to INX and its SD/PSRAM work.
-bool EpdiyDriver::supportsAsyncDisplay() const{return false;}
-bool EpdiyDriver::asyncDisplayBusy() const{return false;}
-bool EpdiyDriver::displayStart(EpdBus& bus,const uint8_t* fb,const uint8_t* prev,RefreshMode mode,bool off){
-  display(bus,fb,prev,mode,off);return false;
+// The vendor scan still completes before INX resumes SD/PSRAM work. Only
+// shutdown is deferred: the next panel operation/sleep joins its full discharge.
+bool EpdiyDriver::supportsAsyncDisplay() const{return g_shutdownTask!=nullptr;}
+bool EpdiyDriver::asyncDisplayBusy() const{return g_shutdownBusy.load(std::memory_order_acquire);}
+bool EpdiyDriver::displayStart(EpdBus&,const uint8_t* fb,const uint8_t*,RefreshMode mode,bool){
+  finish();Request request;
+  if(prepare(fb,mode,request))draw(request,mode==RefreshMode::Fast);
+  return g_shutdownPending;
 }
-void EpdiyDriver::displayFinish(EpdBus&,const uint8_t*){}
+void EpdiyDriver::displayFinish(EpdBus&,const uint8_t*){finish();}
 void EpdiyDriver::copyGrayscaleLsb(EpdBus&,const uint8_t* fb){finish();uint8_t* p=planeBuffer(GrayPlane::Lsb);if(p && fb)memcpy(p,fb,geometry().bufferSize);}
 void EpdiyDriver::copyGrayscaleMsb(EpdBus&,const uint8_t* fb){finish();uint8_t* p=planeBuffer(GrayPlane::Msb);if(p && fb)memcpy(p,fb,geometry().bufferSize);}
 void EpdiyDriver::writeGrayscalePlaneStrip(EpdBus&,GrayPlane plane,const uint8_t* rows,uint16_t y,uint16_t count){

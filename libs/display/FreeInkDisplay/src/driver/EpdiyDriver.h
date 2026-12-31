@@ -4,7 +4,10 @@
 // The engine owns waveform/LUT generation, queue scheduling and LCD/DMA output.
 // This class converts facade buffers, waits for each vendor scan and selects the
 // Full GC16, restored 20-phase conditioned Fast DU, gray GL16 and spatial profiles. Every
-// completed draw ends the vendor panel power session. Sleep parks the bus and
+// completed draw ends the vendor panel power session. Async Fast returns after
+// scanning and finishes the unchanged shutdown on a dedicated task; the next
+// panel operation and sleep join it before touching panel state. No SD/host
+// rendering overlaps an active scan. Sleep parks the bus and
 // removes P05/P14 after touch/SD consumers stop. Fast conditioning is confined
 // to its separate waveform; display power-off timers are not used.
 // The first successful frame after boot uses full GC16 to erase sleep wallpaper,

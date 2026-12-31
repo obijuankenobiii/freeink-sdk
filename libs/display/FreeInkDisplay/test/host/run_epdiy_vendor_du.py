@@ -14,6 +14,7 @@ code=r"""
 #include <cstring>
 #include <cstdio>
 #include <string>
+#include <atomic>
 struct EpdRect{int16_t x,y,width,height;};
 struct EpdWaveform{} MY_WAVEFORM,vendorWave,fastControlWave,grayWave,spatialWave,aaWave;
 static uint8_t front[8],back[8],diff[16];static bool lines[4];static uint8_t columns[2];
@@ -21,6 +22,13 @@ struct State{uint8_t* front_fb=front;uint8_t* back_fb=back;uint8_t* difference_f
 enum EpdDrawError{EPD_DRAW_SUCCESS=0,EPD_DRAW_EMPTY_LINE_QUEUE=1,FAILED=2};
 enum EpdDrawMode{MODE_DU=1,MODE_GC16=2,MODE_GL16=5,MODE_EQUALIZE_BLACK=0x20000,MODE_BALANCED_FEED=0x10000,MODE_SPATIAL_WIPE_GL=0x1000,MODE_PACKING_1PPB_DIFFERENCE=0x40};
 struct Request{bool full,gray,spatial;const EpdRect* window=nullptr;};
+struct DrawCompletion {const char* mode;const char* reason;int64_t powerOnStart,scanStart,scanEnd;EpdDrawError result;};
+static int g_shutdownTask=0;
+static bool g_shutdownPending=false;
+static std::atomic<bool> g_shutdownBusy{false};
+static DrawCompletion g_shutdownJob{};
+void xTaskNotifyGive(int){assert(false);}
+bool acquireShutdownPmLock(){assert(false);return false;}
 static uint32_t g_idleDiagnosticAt=0;static uint8_t g_idleDiagnosticStep=0;
 static bool g_bootCleanPending=false,g_resyncPending=false,g_glassMatchesFront=true,g_textAaWipeReverse=false;
 static uint8_t g_textAaAnimation=0,g_textAaAnimationSpeed=1;
@@ -59,9 +67,16 @@ EpdDrawError epd_hl_update_screen_full(State*,EpdDrawMode m,int){
 }
 EpdDrawError epd_clear_checked(){return result('C');}
 EpdDrawError epd_hl_update_screen_from_white(State*,EpdDrawMode,int){return result('W');}
-EpdDrawError epd_draw_base(EpdRect,uint8_t*,EpdRect,EpdDrawMode,int,void*,void*,const EpdWaveform*,const EpdRect*){return result('S');}
+EpdDrawError epd_draw_base(EpdRect,uint8_t*,EpdRect,EpdDrawMode mode,int,void*,void*,const EpdWaveform* waveform,const EpdRect*){
+ const bool vertical=g_textAaAnimation==1;
+ const unsigned orientation=vertical?(g_textAaWipeReverse?2:1):(g_textAaWipeReverse?0:3);
+ assert(unsigned(mode)==unsigned(MODE_GL16|MODE_SPATIAL_WIPE_GL|MODE_BALANCED_FEED|
+                                MODE_PACKING_1PPB_DIFFERENCE|(orientation<<13)));
+ assert(waveform==&spatialWave);
+ return result('S');
+}
 void epd_difference_image_cropped(uint8_t*,uint8_t*,EpdRect,uint8_t*,bool*,uint8_t*){}
-"""+function('void draw(Request request)')+r"""
+"""+function('void completeDraw(')+function('void draw(Request request')+r"""
 void reset(){calls.clear();g_bootCleanPending=false;g_resyncPending=false;g_glassMatchesFront=true;g_textAaAnimation=0;powerGood=boostReady=true;failures=0;cpuMhz=80;}
 int main(){
  for(int i=0;i<25;++i){reset();memset(front,i,8);draw({false,false,false});assert(calls=="+D-" && !rails && !locked && cpuMhz==80 && memcmp(front,back,8)==0);}
@@ -92,8 +107,10 @@ int main(){
    calls.clear();draw({false,true,animation!=3});assert(calls==(animation==3?"+A-":"+S-"));
  }
  for(uint8_t speed=0;speed<3;++speed) {
-   reset();g_textAaAnimationSpeed=speed;g_textAaAnimation=1;
-   draw({false,true,true});assert(calls=="+S-");
+   for(uint8_t animation=1;animation<=2;++animation)for(bool reverse:{false,true}) {
+     reset();g_textAaAnimationSpeed=speed;g_textAaAnimation=animation;g_textAaWipeReverse=reverse;
+     draw({false,true,true});assert(calls=="+S-");
+   }
  }
  reset();powerGood=false;draw({false,false,false});assert(calls=="+-" && !g_glassMatchesFront);
  reset();boostReady=false;draw({false,false,false});assert(calls.empty() && !locked && !g_glassMatchesFront);
