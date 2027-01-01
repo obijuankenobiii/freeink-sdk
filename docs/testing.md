@@ -265,8 +265,11 @@ aggregate overload still fails. These load profiles are test scenarios, not
 measurements of hardware timing. Device speed, input and retention remain required.
 The vendor adapter check requires balanced feeding for animated AA in both axes,
 both directions and all three speeds, while preserving its waveform and shutdown
-calls. This keeps the animated path on the same shared-row policy as non-animated
-AA when I2S output temporarily occupies one feeder's core.
+calls. Full-quality GL16 images also require balanced feeding: dense cached
+wallpapers can otherwise empty one FIFO while the other has rows waiting, aborting
+the scan and triggering the consumer's slow image-decode fallback. Boot GC16
+and plain Fast retain their existing routing. This keeps these gray paths on
+the same shared-row policy as non-animated AA when one feeder's core is busy.
 The draw-entry test exercises the production request validator too: spatial and
 balanced flags may be combined, while cropped, offset, windowed and incorrectly
 packed balanced requests remain rejected.

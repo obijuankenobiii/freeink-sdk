@@ -62,7 +62,9 @@ EpdDrawError epd_hl_update_screen(State*,EpdDrawMode m,int){
 EpdDrawError epd_hl_update_screen_full(State*,EpdDrawMode m,int){
  if(m==(MODE_GL16|MODE_BALANCED_FEED) && g_textAaAnimation==3 && !g_bootCleanPending){assert(active==&aaWave);return result('A');}
  if(m==MODE_DU){assert(active==&fastControlWave);return result('D');}
- assert((m==MODE_GC16 || m==MODE_GL16) && active==&MY_WAVEFORM);
+ // HQ wallpapers must share post-prefill rows too; plain GL16 reproduced
+ // an empty core-1 FIFO while core 0 still had rows waiting on dense images.
+ assert((m==MODE_GC16 || m==(MODE_GL16|MODE_BALANCED_FEED)) && active==&MY_WAVEFORM);
  return result(m==MODE_GC16?'F':'H');
 }
 EpdDrawError epd_clear_checked(){return result('C');}
@@ -129,7 +131,7 @@ int main(){
  reset();g_bootCleanPending=true;failures=3;draw({false,false,false});
  assert(calls=="+FC-+C-" && g_bootCleanPending);
  calls.clear();draw({false,false,false});assert(calls=="+F-" && !g_bootCleanPending);
- puts("Vendor adapter: one boot GC16 for Fast/all AA modes; failed startup retains cleanup; later Fast/AA never append clear/GC16; explicit Full recovery passed");
+ puts("Vendor adapter: balanced HQ wallpaper scans; one boot GC16 for Fast/all AA modes; failed startup retains cleanup; later Fast/AA never append clear/GC16; explicit Full recovery passed");
 }
 """
 with tempfile.TemporaryDirectory(prefix='epdiy-vendor-adapter-') as tmp:

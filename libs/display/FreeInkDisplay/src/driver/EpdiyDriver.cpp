@@ -216,7 +216,13 @@ void draw(Request request, bool deferShutdown=false) {
   EpdDrawError result=EPD_DRAW_EMPTY_LINE_QUEUE;
   const int64_t start=esp_timer_get_time();
   if(metalioplus::panelPowerGood()) {
-    if(full)result=epd_hl_update_screen_full(&g_hl,gc16?MODE_GC16:MODE_GL16,25);
+    if(full) {
+      // Dense native-gray wallpapers need the same shared row feeding as AA.
+      // With fixed even/odd ownership one FIFO can empty while the other has
+      // rows waiting, aborting the cached image and forcing a slow decode fallback.
+      const auto mode=gc16?MODE_GC16:static_cast<EpdDrawMode>(MODE_GL16|MODE_BALANCED_FEED);
+      result=epd_hl_update_screen_full(&g_hl,mode,25);
+    }
     else if(request.spatial) {
       const EpdRect area=epd_full_screen();
       epd_difference_image_cropped(g_hl.front_fb,g_hl.back_fb,area,g_hl.difference_fb,
